@@ -20,7 +20,7 @@ The hub URL stays stable only while A's address/domain, port and random path sta
 
 Run the README deployment command as root on each VPS. Use labels such as `Seoul` for A and `Tokyo` for B. Pass each server's own public IP.
 
-Verify local services and an actual client handshake on both before merging. Aggregation does not repair a broken node.
+Verify local services and an actual client handshake on both before merging. Aggregation does not repair a broken node. See the [two-VPS troubleshooting notes](#8-troubleshooting-notes-from-a-two-vps-evoxt-deployment).
 
 ## 2. Export native nodes on B
 
@@ -147,3 +147,55 @@ You must independently confirm both nodes belong to this VPS before migrating. D
 - The default endpoint uses HTTP. Secure SSH import does not encrypt the client's HTTP download; enable [optional HTTPS](maintenance.en.md#optional-https) on the hub and update its client subscription URL.
 
 Scheduled synchronization or a panel requires separate future work and is not an existing capability.
+
+## 8. Troubleshooting notes from a two-VPS Evoxt deployment
+
+Osaka and Seoul each supplied a VLESS node and a HY2 node. The hub published the four client configurations. When migrating away from a panel-hosted subscription, verify the new subscription and its routing before switching clients. Test subscription download, profile import, node connectivity and application traffic separately.
+
+| Symptom | First checks |
+|---|---|
+| Subscription refresh fails | Check that the client can fetch the hub's HTTPS URL and verify its certificate. Confirm that the response is a complete Mihomo profile. |
+| The group is empty or only shows `COMPATIBLE` | Check the format and whether the proxy provider loaded. When migrating a legacy profile, you can list all four entries directly under `proxies` and reference them by name in `proxy-groups`. Refresh and verify the node names and count. |
+| HY2 returns `authentication error` | Confirm that the client reached the intended server and that the subscription password matches the configuration used by the running service. Both legacy exports and `vps-nodes export` can contain stale data. The latter reads the stored native snapshot without querying the running Hysteria service. |
+| HY2 handshake times out | Check the listening address, UDP port, cloud and host firewalls, and the phone network's UDP path. If obfuscation is configured, check settings on both ends. The defaults are TCP 443 for VLESS and UDP 443 for HY2. Test them separately. |
+| HY2 reports `x509` | Check certificate expiry, client time, the trust chain, and the name or IP covered by the certificate. Keep the verified certificate pin for a self-signed deployment. Check that conversion retained SNI, the pin and any other applicable TLS fields. |
+
+Both servers received HY2 handshakes and rejected stale passwords from the subscription. After checking the running configurations and updating the client snapshots, both nodes authenticated and returned HTTP 204 through the proxy from the Cloudflare test endpoint. The hub URL was then fetched again and its contents checked against the published update. After a credential rotation, bring the native snapshot into sync with the service and import it under the same source ID. Keep a private backup, validate staged output, then replace the published profile. Keep credentials, live subscription URLs and credential-bearing logs private.
+
+### 8.1. Test HY2 with a real request
+
+From a test machine authorized to connect to both VPSes, use the native Hysteria client to test each node. Create a test file readable only by the current user. Replace the placeholder with the verified private HY2 URI, including the TLS settings for the deployment.
+
+```yaml
+server: "REPLACE_WITH_PRIVATE_HY2_URI"
+http:
+  listen: "127.0.0.1:18990"
+```
+
+Run `hysteria client -c /path/to/private-hy2-test.yaml`, then make a request in a second terminal:
+
+```bash
+curl --noproxy '' --proxy http://127.0.0.1:18990 \
+  --max-time 10 --silent --show-error --output /dev/null \
+  --write-out 'HTTP %{http_code}\n' https://cp.cloudflare.com/generate_204
+```
+
+Confirm the connection succeeds and the endpoint returns `HTTP 204`. Stop that client before testing the second node. This isolates node connectivity from subscription parsing and routing. See the [Hysteria 2 client configuration](https://v2.hysteria.network/docs/advanced/Full-Client-Config/) and [troubleshooting guide](https://v2.hysteria.network/docs/advanced/Troubleshooting/).
+
+### 8.2. Routing rules and phone acceptance
+
+With only `MATCH,PROXY`, traffic reaching Mihomo in rule mode uses the `PROXY` group. To send LAN and mainland China traffic direct, add the following rules in order and keep the catch-all last. The repository generates JSON-formatted YAML files. Preserve that format when editing the generated profile.
+
+```yaml
+mode: rule
+rules:
+  - GEOSITE,private,DIRECT
+  - GEOIP,LAN,DIRECT,no-resolve
+  - GEOSITE,cn,DIRECT
+  - GEOIP,CN,DIRECT,no-resolve
+  - MATCH,PROXY
+```
+
+If the group uses a custom name such as `Evoxt`, use that name in the final rule. The client needs the corresponding Geo data. For a subscription managed by this project, back up and edit the mode and rules in `/root/vps-nodes/clash.yaml`, then run `vps-nodes rebuild` to publish. Validate with `mihomo -t -f /path/to/clash.yaml`. In the client logs, verify that LAN and Baidu match `DIRECT` and the Cloudflare probe matches the proxy group. A route match and a successful request are separate checks. See [Mihomo route rules](https://wiki.metacubex.one/en/config/rules/).
+
+On the phone, refresh the hub subscription in FlClash and select **Rule** mode. Test Osaka HY2 and Seoul HY2 on Wi-Fi, then turn Wi-Fi off and repeat on mobile data. Record the node, network, time and relevant error for each failure to distinguish authentication, TLS and UDP timeouts. In this incident, both HY2 nodes passed the server-side request test and the Mihomo logs confirmed rule matches. Phone acceptance remained open, and the VLESS TCP port issue required separate investigation.

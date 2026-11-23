@@ -20,7 +20,7 @@
 
 在各自服务器的 root SSH 窗口中运行 README 的部署命令。A 可命名 `Seoul`，B 可命名 `Tokyo`。IP 必须分别填写对应服务器的公网地址，不要把 A 的 IP 填到 B。
 
-确认两台的本地服务均正常，并分别完成客户端握手测试。先确保节点可用，再聚合；聚合不会修复坏节点。
+确认两台的本地服务均正常，并分别完成客户端握手测试。先确保节点可用，再聚合；聚合不会修复坏节点。 参见[双服务器排障实录](#8-evoxt-双服务器排障实录)。
 
 ## 2. 在 B 导出本机节点
 
@@ -153,3 +153,55 @@ PY
 - 默认下载通道为 HTTP。私密 SSH 导入不加密客户端 HTTP 下载；可在主服务器启用[可选 HTTPS](maintenance.zh-CN.md#可选-https)，再更新客户端订阅 URL。
 
 如需定时同步或控制面板，请作为后续功能设计，不要在文档里当成已有能力。
+
+## 8. Evoxt 双服务器排障实录
+
+大阪和韩国各提供 VLESS 与 HY2，主订阅只发布四个节点的客户端配置。迁移已有面板订阅时，先在新订阅验证节点和分流，再让客户端切换。下载订阅、导入配置、连接节点和访问目标网站应分别验证。
+
+| 现象 | 优先检查 |
+|---|---|
+| 订阅更新失败 | 确认客户端能访问主订阅的 HTTPS 地址并验证证书。核对响应内容是否为完整 Mihomo 配置。 |
+| 客户端只显示 `COMPATIBLE` 或分组为空 | 核对订阅格式，以及代理提供者是否真的加载。迁移旧配置时，可在 `proxies` 中直接列出四个节点，并在 `proxy-groups` 中引用这些名称。刷新后核对节点名和数量。 |
+| HY2 报 `authentication error` | 核对确实连到了目标服务器，以及订阅密码和运行服务所用的认证配置是否一致。旧导出和 `vps-nodes export` 都可能读到过期快照；后者读取的是本机节点快照，并不会查询运行中的 Hysteria 服务。 |
+| HY2 握手超时 | 检查监听地址、UDP 端口、云防火墙、系统防火墙和手机网络到服务器的 UDP 路径。如果使用混淆，也要核对客户端和服务端设置。默认 VLESS 是 TCP 443，HY2 是 UDP 443，分别验证。 |
+| HY2 报 `x509` | 核对证书有效期、客户端时钟、信任链及证书覆盖的名称或 IP。自签名部署保留已核对的证书指纹，并核对订阅转换是否保留 SNI、指纹和相关 TLS 字段。 |
+
+两台机器当时都收到了 HY2 握手，随后拒绝了订阅中的旧密码。核对服务实际使用的配置，并用当前密码更新客户端快照后，两条 HY2 都完成了认证，并分别通过代理访问 Cloudflare 测试端点，返回 HTTP 204。最后重新下载主订阅，核对下载内容与本次发布一致。凭据轮换时，先对齐本机节点快照和服务配置，再用原来源 ID 重新导入。发布时保留私密备份，先校验暂存文件，再替换线上订阅。节点密码、真实订阅地址和带凭据的日志应只保存在私密位置。
+
+### 8.1 用真实请求验证 HY2
+
+在有权访问这两台服务器的测试机上，用原生 Hysteria 客户端分别测试节点。创建只有当前用户可读的测试配置，把占位值换成刚校验过的私密 HY2 URI，包含该部署原有的 TLS 参数。
+
+```yaml
+server: "REPLACE_WITH_PRIVATE_HY2_URI"
+http:
+  listen: "127.0.0.1:18990"
+```
+
+启动 `hysteria client -c /path/to/private-hy2-test.yaml`，再在另一个终端发起请求：
+
+```bash
+curl --noproxy '' --proxy http://127.0.0.1:18990 \
+  --max-time 10 --silent --show-error --output /dev/null \
+  --write-out 'HTTP %{http_code}\n' https://cp.cloudflare.com/generate_204
+```
+
+确认客户端连接成功、目标返回 `HTTP 204` 后，停止本次客户端，再换另一条节点。这样可以把订阅问题和 HY2 连接问题分开定位。参考 [Hysteria 2 客户端配置](https://v2.hysteria.network/docs/advanced/Full-Client-Config/)和[官方故障排查](https://v2.hysteria.network/docs/advanced/Troubleshooting/)。
+
+### 8.2 客户端分流与手机验收
+
+只有 `MATCH,PROXY` 时，规则模式下进入 Mihomo 的流量都会走 `PROXY` 分组。需要局域网和中国大陆直连时，可将以下规则按顺序加入主订阅，末尾保留兜底规则。仓库生成的文件使用 JSON 表示 YAML，编辑时保留原文件格式。
+
+```yaml
+mode: rule
+rules:
+  - GEOSITE,private,DIRECT
+  - GEOIP,LAN,DIRECT,no-resolve
+  - GEOSITE,cn,DIRECT
+  - GEOIP,CN,DIRECT,no-resolve
+  - MATCH,PROXY
+```
+
+使用自定义组名时，把末行的 `PROXY` 换成实际组名，例如 `Evoxt`。规则需要客户端有对应的 Geo 数据。本项目管理的订阅先备份并更新 `/root/vps-nodes/clash.yaml` 中的模式和规则，再运行 `vps-nodes rebuild`，由工具重新发布。可用 `mihomo -t -f /path/to/clash.yaml` 检查配置，再从客户端日志确认局域网和百度命中 `DIRECT`，Cloudflare 测试端点命中代理分组。规则匹配成功和请求成功是两项验收。参见 [Mihomo 路由规则](https://wiki.metacubex.one/en/config/rules/)。
+
+手机在 FlClash 更新主订阅并选择「规则」模式，分别选择大阪、韩国 HY2。先单独用 Wi-Fi 测试，再关闭 Wi-Fi 用移动数据重复测试。每次记录节点、网络类型、时间及对应报错，便于区分认证、TLS 和 UDP 超时。这次服务器侧两条 HY2 已通过请求测试，Mihomo 日志已确认分流命中。手机端仍待实机验证，VLESS 的 TCP 端口问题也须单独排查。
