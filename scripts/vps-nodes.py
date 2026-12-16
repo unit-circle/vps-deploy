@@ -61,24 +61,55 @@ def validate(doc):
     return {'proxies': copy.deepcopy(doc['proxies'])}
 
 
+def fallback(name, members):
+    return {'name': name, 'type': 'fallback', 'proxies': members,
+            'url': 'https://www.gstatic.com/generate_204', 'interval': 60,
+            'timeout': 4000, 'lazy': True, 'expected-status': '204'}
+
+
+def pair_group(source, nodes):
+    # Only pair an unambiguous HY2/VLESS pair on the same server.
+    by_type = {node['type']: node for node in nodes}
+    if (len(nodes) != 2 or set(by_type) != {'hysteria2', 'vless'}
+            or nodes[0]['server'] != nodes[1]['server']):
+        return []
+    return [fallback('Auto / ' + source, [by_type[t]['name'] for t in ('hysteria2', 'vless')])]
+
+
 def combine(base, local, sources):
     doc = copy.deepcopy(base)
     proxies = copy.deepcopy(local['proxies'])
+    automatic = pair_group('local', proxies)
     for source_id, snapshot in sorted(sources.items()):
+        start = len(proxies)
         for n in snapshot['proxies']:
             node = copy.deepcopy(n)
             node['name'] = f'[{source_id}] {node["name"]}'
             proxies.append(node)
+        automatic.extend(pair_group(source_id, proxies[start:]))
     if len(proxies) > 1000:
         raise ValueError('Maximum 1000 aggregated nodes')
     names = [n['name'] for n in proxies]
     if len(set(names)) != len(names):
         raise ValueError('Names collide after prefixing; choose another source ID')
     doc['proxies'] = proxies
-    # This tool owns the PROXY group; routing rules remain unchanged.
-    groups = [g for g in doc.get('proxy-groups', []) if g.get('name') != 'PROXY']
-    groups.insert(0, {'name': 'PROXY', 'type': 'select', 'proxies': names + ['DIRECT']})
-    doc['proxy-groups'] = groups
+    groups = []
+    for g in doc.get('proxy-groups', []):
+        name = g.get('name', '')
+        if name == 'PROXY':
+            continue
+        if re.fullmatch(r'Auto / [a-zA-Z0-9_-]+', name) and g == fallback(name, g.get('proxies')):
+            if any(name in other.get('proxies', []) for other in doc.get('proxy-groups', [])
+                   if other.get('name') != 'PROXY') and name not in {a['name'] for a in automatic}:
+                raise ValueError('A custom group still uses the removed fallback')
+            continue
+        groups.append(g)
+    auto_names = [g['name'] for g in automatic]
+    choices = names + auto_names + ['DIRECT']
+    all_names = choices + [g['name'] for g in groups]
+    if len(all_names) != len(set(all_names)):
+        raise ValueError('Group name conflict; review custom groups')
+    doc['proxy-groups'] = [{'name': 'PROXY', 'type': 'select', 'proxies': choices}] + automatic + groups
     return doc
 
 

@@ -61,6 +61,13 @@ class DeployTests(unittest.TestCase):
                     'streamSettings':{'sockopt':{'domainStrategy':'ForceIPv4'}}}])
                 self.assertEqual(hy2['outbounds'],[{'name':'direct','type':'direct','direct':{'mode':'4'}}])
                 self.assertEqual(native['proxies'],config['proxies'])
+                selector, auto = config['proxy-groups']
+                self.assertEqual(selector['proxies'][-2:], ['Auto / local', 'DIRECT'])
+                self.assertEqual(auto['type'], 'fallback')
+                self.assertEqual(auto['proxies'], [n['name'] for n in reversed(config['proxies'])])
+                self.assertEqual(auto['expected-status'], '204')
+                self.assertEqual(auto['interval'], 60)
+                self.assertEqual(auto['timeout'], 4000)
                 self.assertEqual(config['proxies'][0]['name'],'Tokyo 日本-VLESS')
                 self.assertEqual(config['proxies'][0]['uuid'],xray['inbounds'][0]['settings']['clients'][0]['id'])
                 self.assertEqual(config['proxies'][0]['reality-opts']['public-key'],'B'*43)

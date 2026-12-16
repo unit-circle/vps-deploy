@@ -36,6 +36,8 @@ MANAGED = (
     '/etc/systemd/system/xray.service.d', '/etc/systemd/system/hysteria-server.service.d',
     '/etc/systemd/system/vps-sub.service', '/etc/systemd/system/vps-sub-https.service',
     '/usr/local/sbin/vps-nodes', '/usr/local/sbin/vps-manage',
+    '/usr/local/sbin/vps-stability', '/etc/vps-deploy-dns',
+    '/etc/systemd/system/vps-node-health.service', '/etc/systemd/system/vps-node-health.timer',
     '/usr/local/bin/xray', '/usr/local/bin/hysteria', '/usr/local/bin/caddy',
     '/etc/sysctl.d/90-vps-deploy.conf', '/etc/vps-sub-https', '/var/lib/vps-sub-https',
 )

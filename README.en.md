@@ -8,6 +8,12 @@ The default keeps the VPS's native exit and selects IPv4 outbound traffic. Netwo
 
 > Validation: local syntax, artifact-generation, subscription-service and maintenance-logic tests are available. The complete version still requires real-VPS installation, kernel-tuning and public ACME acceptance. This is not an official Evoxt product.
 
+### Protocol fallback and optional maintenance
+
+New subscriptions include `Auto / local` under `PROXY` and retain the original first choice. With the updated `vps-nodes rebuild`, each source containing exactly one HY2 and one VLESS node on the same server gets an `Auto / source-id` group. Select it to prefer HY2 and fall back to VLESS. Mihomo checks on demand every 60 seconds with a four-second timeout. Existing connections may need to reconnect. A shared egress failure can affect both protocols.
+
+New installations include `vps-stability`. DNS changes and monitoring are opt-in. For existing hosts, read the [maintenance and rollback guide](docs/stability.md#english) before making changes. The certificate check supports an existing ACME IP certificate and does not issue one.
+
 ## Quick start
 
 Connect to a fresh VPS by SSH as root and prepare the prerequisites:

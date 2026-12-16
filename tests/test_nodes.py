@@ -57,15 +57,32 @@ class NodeTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.pub.stat().st_mode),0o640)
         self.assertEqual(first['rules'],self.base['rules'])
         self.assertEqual(first['proxy-groups'][0]['proxies'][-1],'DIRECT')
+        auto = first['proxy-groups'][2]
+        self.assertEqual(auto, nodes.fallback('Auto / tokyo', ['[tokyo] VPS-HY2', '[tokyo] VPS-VLESS']))
+        self.assertEqual(first['proxy-groups'][1]['name'], 'Auto / local')
         self.run_command('import','tokyo',str(remote))
         self.assertEqual(len(json.loads(self.pub.read_text())['proxies']),4)
+        self.assertEqual(first, json.loads(self.pub.read_text()))
         exp = self.root / 'export.json'
         self.run_command('export',str(exp))
         self.assertEqual(len(json.loads(exp.read_text())['proxies']),2)
         self.assertEqual(stat.S_IMODE(exp.stat().st_mode),0o600)
         self.run_command('remove','tokyo')
         self.assertEqual(len(json.loads(self.pub.read_text())['proxies']),2)
+        self.assertNotIn('Auto / tokyo', self.pub.read_text())
         self.assertIn('private-token',(self.state / 'subscription.txt').read_text())
+
+    def test_only_pair_nodes_with_same_source_and_host(self):
+        local = snapshot()
+        local['proxies'][0]['server'] = '203.0.113.9'
+        custom = {'name':'My group', 'type':'select', 'proxies':['DIRECT']}
+        self.base['proxy-groups'].append(custom)
+        merged = nodes.combine(self.base, local, {})
+        self.assertEqual(merged['proxy-groups'][1:], [custom])
+        self.assertEqual(merged['rules'], self.base['rules'])
+        custom['name'] = 'Auto / local'
+        with self.assertRaises(ValueError):
+            nodes.combine(self.base, snapshot(), {})
 
     def test_bad_import_does_not_modify_published_file(self):
         before = self.pub.read_bytes()

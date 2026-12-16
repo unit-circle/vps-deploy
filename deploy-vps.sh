@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Ubuntu 22.04/24.04, Debian 12/13; intended for a fresh dedicated VPS.
-# Public IPv4 is a command argument, never hardcoded. Version: 2026-11-01.
+# Public IPv4 is a command argument, never hardcoded. Version: 2026-12-16.
 # Uses official stable installers; no full remote VPS installation test performed.
 # Usage: bash deploy-vps.sh [PUBLIC_IPV4 [NODE_NAME] | --menu | --help]
 # Does not change firewall rules. Existing configurations are never overwritten.
@@ -11,7 +11,7 @@ export TERM=${TERM:-xterm}
 die() { echo "错误：$*" >&2; exit 1; }
 if [[ ${1:-} == --help ]]; then
   echo '用法：bash deploy-vps.sh [公网IPv4 [节点名称] | --menu]'
-  echo '无参数启动菜单。管理命令：check、backup、update、network、https、upgrade、restore。'
+  echo '无参数启动菜单。管理命令：check、backup、update、network、https、upgrade、restore、stability。'
   echo '修改操作先预览；加 --apply 才执行。查看完整说明：README.md。'
   exit 0
 fi
@@ -101,6 +101,14 @@ menu() {
 }
 if [[ $# -eq 0 || ${1:-} == --menu ]]; then menu; exit 0; fi
 case ${1:-} in
+  stability)
+    shift
+    if [[ -x /usr/local/sbin/vps-stability ]]; then
+      exec python3 -I /usr/local/sbin/vps-stability "$@"
+    elif [[ ! -f "$script_dir/scripts/vps-stability.py" ]]; then
+      die '请使用最新的 bootstrap.sh 入口或完整仓库。'
+    fi
+    exec python3 -I "$script_dir/scripts/vps-stability.py" "$@" ;;
   check|backup|update|network|https|upgrade|restore) run_manager "$@"; exit $? ;;
 esac
 [[ $# -ge 1 && $# -le 2 ]] || die '参数数量不正确；使用 --help 查看说明。'
@@ -166,6 +174,8 @@ curl --proto '=https' --tlsv1.2 -fL --retry 3 https://get.hy2.sh/ -o "$work/hyst
 # below selects vps-xray independently of the installer default account.
 project_file scripts/vps-nodes.py "$work/vps-nodes.py"
 project_file scripts/vps-manage.py "$work/vps-manage.py"
+project_file scripts/vps-stability.py "$work/vps-stability.py"
+python3 -c 'import ast,sys; ast.parse(open(sys.argv[1],encoding="utf-8").read())' "$work/vps-stability.py"
 python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$work/vps-nodes.py"
 python3 -c 'import ast,sys; ast.parse(open(sys.argv[1],encoding="utf-8").read())' "$work/vps-manage.py"
 bash -n "$work/xray-install.sh"
@@ -175,6 +185,7 @@ bash "$work/hysteria-install.sh"
 systemctl stop xray hysteria-server
 install -m 755 "$work/vps-nodes.py" /usr/local/sbin/vps-nodes
 install -m 755 "$work/vps-manage.py" /usr/local/sbin/vps-manage
+install -m 755 "$work/vps-stability.py" /usr/local/sbin/vps-stability
 install -d -m 755 /usr/local/etc /usr/local/etc/xray
 install -d -o root -g vps-hy -m 750 /etc/hysteria
 install -d -m 700 /root/vps-nodes
@@ -234,9 +245,12 @@ nodes=[{'name':label+'-VLESS','type':'vless','server':ip,'port':443,
   {'name':label+'-HY2','type':'hysteria2','server':ip,'port':443,
     'password':password,'sni':'vps-node.local','skip-cert-verify':True,
     'fingerprint':fingerprint,'alpn':['h3']}]
+auto={'name':'Auto / local','type':'fallback','proxies':[nodes[1]['name'], nodes[0]['name']],
+      'url':'https://www.gstatic.com/generate_204','interval':60,'timeout':4000,
+      'lazy':True,'expected-status':'204'}
 clash={'mixed-port':7890,'allow-lan':False,'mode':'rule','log-level':'info',
   'proxies':nodes,'proxy-groups':[{'name':'PROXY','type':'select',
-  'proxies':[n['name'] for n in nodes]+['DIRECT']}],'rules':['MATCH,PROXY']}
+  'proxies':[n['name'] for n in nodes]+[auto['name'],'DIRECT']},auto],'rules':['MATCH,PROXY']}
 write(out/'local-nodes.json',{'proxies':nodes})
 write(out/'clash.yaml',clash)
 write('/etc/vps-sub/clash.yaml',clash)
@@ -374,4 +388,5 @@ echo 'Clash 文件：/root/vps-nodes/clash.yaml'
 echo '节点链接：/root/vps-nodes/links.txt'
 echo '防火墙需放行：实际 SSH 端口/TCP、443/TCP、443/UDP、8080/TCP。脚本未更改防火墙。'
 echo '维护菜单：重新运行入口且不带参数；命令行：vps-manage --help。'
+echo '可选节点 DNS、定时检查与续期校验：vps-stability --help。'
 echo '可选 HTTPS 使用 8443/TCP（80/TCP 用于证书），启用后订阅后端仅监听回环地址。'
