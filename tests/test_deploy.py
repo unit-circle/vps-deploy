@@ -124,7 +124,7 @@ finish_install
 
     def test_bootstrap_stages_all_installed_tools_at_one_revision(self):
         bootstrap = (Path(__file__).parents[1]/'bootstrap.sh').read_text(encoding='utf-8')
-        loop = bootstrap.split('for file in ', 1)[1].split('; do', 1)[0]
+        loop = bootstrap.split('files=(', 2)[2].split(')', 1)[0]
         with tempfile.TemporaryDirectory() as td:
             result = self.bash('', 'printf "%s\\n" ' + loop, td)
             self.assertEqual(result.returncode, 0, result.stderr)

@@ -123,6 +123,24 @@ vps-manage network
 
 旧部署先下载最新版 `bootstrap.sh`，不加 IP 执行 `bash /root/bootstrap-vps.sh update` 预览，再执行 `bash /root/bootstrap-vps.sh update --apply` 备份并迁移。已有订阅 URL 保持不变。聚合主机还应按[聚合教程](docs/multi-server.zh-CN.md)更新 `vps-nodes` 工具，以便以后重建时沿用兼容设置。
 
+## 旧版 Hysteria 双订阅一键升级
+
+仅适用于 Hysteria 在 `8443/TCP` 直接通过 HTTPS 发布 `/etc/hysteria/sub/` 下的 YAML 和 Base64 两份订阅。新版 `vps-manage` 部署请使用上方维护流程。先核对[升级前提和回滚步骤](docs/legacy-upgrade.zh-CN.md)，节点机和发布机均需 Python 3.10+ 和 PyYAML。
+
+在聚合订阅发布机上以 root 执行，脚本自动识别公网 IPv4。每次只升级当前主机。
+
+```bash
+curl --proto '=https' --tlsv1.2 -fL --retry 3 https://raw.githubusercontent.com/unit-circle/vps-deploy/main/bootstrap.sh -o /root/bootstrap-vps.sh && bash /root/bootstrap-vps.sh legacy-upgrade --apply
+```
+
+若节点机和发布机分开，在节点机上核验并信任发布机的 SSH 主机密钥，确认可登录后，将 `PUBLISHER_IPV4` 换成发布机地址。脚本通过 SSH 同步该节点的订阅条目。
+
+```bash
+curl --proto '=https' --tlsv1.2 -fL --retry 3 https://raw.githubusercontent.com/unit-circle/vps-deploy/main/bootstrap.sh -o /root/bootstrap-vps.sh && bash /root/bootstrap-vps.sh legacy-upgrade --publisher PUBLISHER_IPV4 --apply
+```
+
+若节点已换 IP 且知道旧地址，可追加 `--previous-ip OLD_IPV4`。省略 `--apply` 可只读预览。
+
 ## 多台服务器，一个订阅
 
 每台服务器先独立部署。B 导出自己的两个节点，在 A 导入：

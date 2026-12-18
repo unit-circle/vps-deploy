@@ -12,6 +12,7 @@ die() { echo "错误：$*" >&2; exit 1; }
 if [[ ${1:-} == --help ]]; then
   echo '用法：bash deploy-vps.sh [公网IPv4 [节点名称] | --menu]'
   echo '无参数启动菜单。管理命令：check、backup、update、network、https、upgrade、restore、stability。'
+  echo '旧版 Hysteria 双订阅使用 legacy-upgrade [--publisher 发布机IPv4] [--apply]。'
   echo '新装默认优化并申请 IP HTTPS 证书。VPS_IP_HTTPS=0 仅在本机提供订阅。'
   echo '维护操作先预览；加 --apply 才执行。查看完整说明：README.md。'
   exit 0
@@ -194,6 +195,10 @@ menu() {
 }
 if [[ $# -eq 0 || ${1:-} == --menu ]]; then menu; exit 0; fi
 case ${1:-} in
+  legacy-upgrade)
+    shift
+    [[ -f "$script_dir/scripts/vps-legacy.py" ]] || die '请使用最新的 bootstrap.sh legacy-upgrade 或完整仓库。'
+    exec python3 -I -B "$script_dir/scripts/vps-legacy.py" "$@" ;;
   stability)
     shift
     if [[ -x /usr/local/sbin/vps-stability ]]; then

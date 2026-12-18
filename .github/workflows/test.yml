@@ -21,5 +21,11 @@ jobs:
         run: |
           bash -n bootstrap.sh
           bash -n deploy-vps.sh
+      - name: Check distro Python and YAML support
+        run: |
+          if ! /usr/bin/python3 -I -c 'import yaml'; then
+            sudo apt-get update
+            sudo apt-get install -y python3-yaml
+          fi
       - name: Isolated tests (no VPS deployment)
-        run: python3 -m unittest discover -s tests -v
+        run: /usr/bin/python3 -m unittest discover -s tests -v

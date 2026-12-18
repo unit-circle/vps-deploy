@@ -123,6 +123,24 @@ Migration and tuning previews do not restart services. Execute through menu conf
 
 On older hosts, download the current `bootstrap.sh` and run `bash /root/bootstrap-vps.sh update` without an IP to preview changes. Run `bash /root/bootstrap-vps.sh update --apply` to back up and migrate. Existing subscription URLs stay intact. Also [update the aggregation tool](docs/multi-server.en.md) on hubs to retain compatibility on future rebuilds.
 
+## One-command upgrade for legacy Hysteria subscriptions
+
+Use this only when Hysteria serves one YAML and one Base64 subscription directly over HTTPS on `8443/TCP` from `/etc/hysteria/sub/`. For newer `vps-manage` deployments, follow the maintenance steps above. Check the [prerequisites and rollback guide](docs/legacy-upgrade.en.md) first. Both the node and publisher need Python 3.10+ and PyYAML.
+
+Run as root on the subscription publisher. The script detects the public IPv4 address and upgrades only the current host.
+
+```bash
+curl --proto '=https' --tlsv1.2 -fL --retry 3 https://raw.githubusercontent.com/unit-circle/vps-deploy/main/bootstrap.sh -o /root/bootstrap-vps.sh && bash /root/bootstrap-vps.sh legacy-upgrade --apply
+```
+
+For a separate node, verify and trust the publisher's SSH host key on the node and confirm SSH access. Run this command on the node with the publisher's address in place of `PUBLISHER_IPV4`. The script updates this node's subscription entries over SSH.
+
+```bash
+curl --proto '=https' --tlsv1.2 -fL --retry 3 https://raw.githubusercontent.com/unit-circle/vps-deploy/main/bootstrap.sh -o /root/bootstrap-vps.sh && bash /root/bootstrap-vps.sh legacy-upgrade --publisher PUBLISHER_IPV4 --apply
+```
+
+If the node's address changed and you know its old IP, append `--previous-ip OLD_IPV4`. Omit `--apply` for a read-only preview.
+
 ## Multiple servers, one subscription
 
 Deploy each server independently. Export B's native pair, then import on A:
