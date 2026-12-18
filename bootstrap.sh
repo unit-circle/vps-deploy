@@ -19,7 +19,7 @@ revision=$(curl --proto '=https' --tlsv1.2 -fsSL --retry 3 \
 [[ $revision =~ ^[0-9a-f]{40}$ ]] || { echo '无法解析项目版本。' >&2; exit 1; }
 bundle=$(mktemp -d /root/vps-deploy-XXXXXXXX)
 mkdir -m 700 "$bundle/scripts"
-for file in deploy-vps.sh scripts/vps-nodes.py scripts/vps-manage.py scripts/vps-stability.py; do
+for file in deploy-vps.sh scripts/vps-{nodes,manage,stability,tune,ip-https}.py; do
   curl --proto '=https' --tlsv1.2 -fL --retry 3 \
     "https://raw.githubusercontent.com/unit-circle/vps-deploy/$revision/$file" -o "$bundle/$file"
 done

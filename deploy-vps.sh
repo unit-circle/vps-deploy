@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Ubuntu 22.04/24.04, Debian 12/13; intended for a fresh dedicated VPS.
-# Public IPv4 is a command argument, never hardcoded. Version: 2026-12-16.
-# Uses official stable installers; no full remote VPS installation test performed.
+# Public IPv4 is a command argument, never hardcoded. Version: 2026-12-19.
+# Pin the installers and Linux assets used for a fresh deployment.
 # Usage: bash deploy-vps.sh [PUBLIC_IPV4 [NODE_NAME] | --menu | --help]
-# Does not change firewall rules. Existing configurations are never overwritten.
+# Existing deployments retain their credentials. A pending first install can resume.
 set -Eeuo pipefail
 umask 022
 export LC_ALL=C
@@ -12,7 +12,8 @@ die() { echo "错误：$*" >&2; exit 1; }
 if [[ ${1:-} == --help ]]; then
   echo '用法：bash deploy-vps.sh [公网IPv4 [节点名称] | --menu]'
   echo '无参数启动菜单。管理命令：check、backup、update、network、https、upgrade、restore、stability。'
-  echo '修改操作先预览；加 --apply 才执行。查看完整说明：README.md。'
+  echo '新装默认优化并申请 IP HTTPS 证书。VPS_IP_HTTPS=0 仅在本机提供订阅。'
+  echo '维护操作先预览；加 --apply 才执行。查看完整说明：README.md。'
   exit 0
 fi
 [[ $EUID -eq 0 ]] || die '请使用 root 执行。'
@@ -51,6 +52,98 @@ run_manager() {
   fi
   python3 "$bootstrap_dir/vps-manage.py" "$@"
 }
+fetch_verified() {
+  local url=$1 dest=$2 digest=$3
+  curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 3 \
+    --connect-timeout 15 --max-time 180 "$url" -o "$dest" || return 1
+  printf '%s  %s\n' "$digest" "$dest" | sha256sum --check --status || {
+    echo "SHA256 校验失败：$(basename "$dest")" >&2
+    return 1
+  }
+}
+
+# Keep all first-install assets tied to reviewed versions, including the two
+# upstream scripts which run as root. The installers consume verified local files.
+asset_platform() {
+  case "$(uname -m)" in
+    x86_64)
+      arch=amd64
+      xray_arch=64
+      xray_sha=b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
+      hy_sha=365d2ad2c8c3c5318930ed85f9ed2c204154af4159da327d44253f66fc200115
+      caddy_sha=5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb ;;
+    aarch64)
+      arch=arm64
+      xray_arch=arm64-v8a
+      xray_sha=64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be
+      hy_sha=01dc94b66fbe0b59e8ccfcc9884bf86436f705aa85d5ad91b41e4392edc2ac18
+      caddy_sha=5e377cff994fc9362a6fcf695c53f226cfca3a3ef85bd3a3687cf252d6310165 ;;
+    *) die '当前安装包仅支持 x86_64 和 aarch64。' ;;
+  esac
+}
+
+fetch_nodes() {
+  fetch_verified https://raw.githubusercontent.com/XTLS/Xray-install/9d3ad49a3294d4c1d042f1fb6a16360b4d1befd1/install-release.sh \
+    "$work/xray-install.sh" 91fd40e9b6f222b5819f3ba91f0bfb4bb8c4d425a7c0ffe9d8b155d25ed79609
+  fetch_verified https://raw.githubusercontent.com/HyNetworks/hysteria/9e099131c474a699d2c310bab676d0d717c497f0/scripts/install_server.sh \
+    "$work/hysteria-install.sh" 7eff77a205445d5a2f846b57433369e465bb767e5c228d2f3785012a6a5f3fc5
+  fetch_verified "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-$xray_arch.zip" \
+    "$work/xray.zip" "$xray_sha"
+  fetch_verified "https://github.com/HyNetworks/hysteria/releases/download/app/v2.14.1/hysteria-linux-$arch" \
+    "$work/hysteria" "$hy_sha"
+  chmod 700 "$work/hysteria"
+}
+
+install_caddy() (
+  if [[ -x /usr/local/bin/caddy ]]; then return 0; fi
+  [[ ! -e /usr/local/bin/caddy && ! -L /usr/local/bin/caddy ]] || return 1
+  local stage
+  stage=$(mktemp -d /usr/local/bin/.vps-caddy-XXXXXXXX) || return 1
+  trap 'rm -f -- "$stage/caddy.tar.gz" "$stage/caddy"; rmdir "$stage"' EXIT
+  fetch_verified "https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_$arch.tar.gz" \
+    "$stage/caddy.tar.gz" "$caddy_sha" || return 1
+  tar -xOzf "$stage/caddy.tar.gz" caddy > "$stage/caddy" || return 1
+  chmod 755 "$stage/caddy" || return 1
+  ln "$stage/caddy" /usr/local/bin/caddy
+)
+
+show_subscription() {
+  if [[ ! -s /root/vps-nodes/subscription.txt ]]; then
+    echo '尚无公网订阅。可以通过 SSH 获取 /root/vps-nodes/clash.yaml。'
+  elif [[ -t 1 ]]; then
+    echo '私密订阅地址（包含凭据）：'
+    cat /root/vps-nodes/subscription.txt
+  else
+    echo '私密订阅地址已保存到 /root/vps-nodes/subscription.txt。'
+  fi
+}
+
+finish_install() {
+  # The maintenance tools take the deployment lock themselves. The separate
+  # bootstrap lock still serializes concurrent invocations of this entry point.
+  exec 9>&-
+  local state=/root/vps-nodes
+  local -a flags=()
+  if [[ -f $state/.network-pending ]]; then
+    if sysctl -n net.ipv4.tcp_available_congestion_control | grep -qw bbr; then
+      flags+=(--bbr)
+    fi
+    /usr/local/sbin/vps-manage network "${flags[@]}" --apply
+    rm -f -- "$state/.network-pending"
+  fi
+  if [[ -f $state/.ip-https-pending && ${VPS_IP_HTTPS:-1} == 1 ]]; then
+    asset_platform
+    if ! install_caddy || ! /usr/local/sbin/vps-ip-https --apply; then
+      echo '两个节点已安装。HTTPS 尚未就绪，公网 HTTP 订阅保持关闭。' >&2
+      echo '检查 TCP 80/8443 后重跑相同安装命令，仅重试待完成步骤。' >&2
+      echo '可通过 SSH 获取 /root/vps-nodes/clash.yaml。' >&2
+      return 2
+    fi
+    rm -f -- "$state/.ip-https-pending"
+  fi
+  /usr/local/sbin/vps-manage check
+  show_subscription
+}
 confirm_apply() {
   local answer
   read -r -p '确认影响后输入 APPLY 执行，其它输入取消：' answer
@@ -61,8 +154,8 @@ menu() {
   local choice ip label domain email component version checksum snapshot bbr
   while true; do
     printf '\nVPS Deploy：保留双协议和原生出口\n'
-    printf '1) 新服务器安装  2) 状态和 Google 检查  3) 私密完整备份\n'
-    printf '4) IPv4 配置更新  5) 网络调优  6) 可选 HTTPS 订阅\n'
+    printf '1) 新安装（自动调优和 IP HTTPS）  2) 状态和 Google 检查  3) 私密完整备份\n'
+    printf '4) IPv4 和 REALITY 兼容更新  5) 网络调优  6) 自有域名 HTTPS 订阅\n'
     printf '7) 指定版本升级  8) 恢复备份  9) 显示私密订阅  0) 退出\n'
     read -r -p '选择：' choice || return 0
     case $choice in
@@ -93,7 +186,7 @@ menu() {
          fi ;;
       8) read -r -p '/root/vps-backups 下的快照目录：' snapshot
          if run_manager restore "$snapshot" && confirm_apply; then run_manager restore "$snapshot" --apply || echo '恢复失败。'; fi ;;
-      9) echo '以下地址包含节点凭据：'; cat /root/vps-nodes/subscription.txt ;;
+      9) show_subscription ;;
       0) return 0 ;;
       *) echo '请选择 0–9。' ;;
     esac
@@ -125,21 +218,35 @@ if not name.strip() or len(name)>64 or any(ord(c)<32 for c in name):
     raise SystemExit('节点名称需要 1–64 个可见字符')
 CHECK_NAME
 command -v flock >/dev/null || die '缺少 flock，请安装 util-linux。'
+[[ ${VPS_IP_HTTPS:-1} =~ ^[01]$ ]] || die 'VPS_IP_HTTPS 必须为 0 或 1。'
+exec 8>/run/lock/vps-bootstrap.lock
+flock -n 8 || die '另一个安装进程正在运行。'
 exec 9>/run/lock/vps-deploy.lock
 flock -n 9 || die '另一个部署进程正在运行。'
 if [[ -f /root/vps-nodes/.deploy-complete ]]; then
   saved_ip=$(python3 -c "import json; print(json.load(open('/root/vps-nodes/clash.yaml'))['proxies'][0]['server'])")
   [[ $saved_ip == "$1" ]] || die "已有节点使用 IP $saved_ip。不会自动改 IP 或重建密钥。"
-  echo '此脚本此前已完成部署；未作修改。当前订阅：'
-  cat /root/vps-nodes/subscription.txt
-  systemctl is-active xray hysteria-server vps-sub
+  for unit in xray hysteria-server vps-sub; do
+    systemctl is-active --quiet "$unit" || die "服务 $unit 未运行，请先检查日志。"
+  done
+  if [[ -f /root/vps-nodes/.network-pending || -f /root/vps-nodes/.ip-https-pending ]]; then
+    finish_install
+  else
+    if [[ -x /usr/local/sbin/vps-ip-https ]]; then
+      /usr/local/sbin/vps-manage check
+    fi
+    echo '已安装，沿用原有配置和凭据。'
+    show_subscription
+  fi
   exit 0
 fi
 for path in /usr/local/etc/xray/config.json /etc/hysteria/config.yaml \
   /root/vps-nodes /etc/vps-sub /opt/vps-sub \
-  /etc/systemd/system/vps-sub.service; do
-  [[ ! -e "$path" ]] || die "发现已有配置或未完成的部署：$path；已停止，未覆盖。不要删除正常使用的配置。"
+  /etc/systemd/system/vps-sub.service /etc/vps-sub-https /etc/systemd/system/vps-sub-https.service \
+  /usr/local/bin/xray /usr/local/bin/hysteria; do
+  [[ ! -e "$path" && ! -L "$path" ]] || die "发现已有配置或未完成的部署：$path；已停止，未覆盖。不要删除正常使用的配置。"
 done
+asset_platform
 [[ -d /run/systemd/system ]] || die '需要使用 systemd 的服务器。'
 . /etc/os-release
 [[ $ID == ubuntu || $ID == debian ]] || die '此脚本仅支持 Ubuntu / Debian。'
@@ -153,8 +260,16 @@ on_error() {
   exit "$code"
 }
 trap on_error ERR
-apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y curl ca-certificates unzip openssl python3 iproute2
+missing=()
+for pkg in curl ca-certificates unzip openssl python3 iproute2 tar gzip procps logrotate; do
+  if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q 'ok installed$'; then
+    missing+=("$pkg")
+  fi
+done
+if (( ${#missing[@]} )); then
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
+fi
 # Check listening sockets before installation.
 python3 <<'CHECK_PORTS'
 import socket
@@ -166,26 +281,28 @@ CHECK_PORTS
 for user in vps-xray vps-hy vps-sub; do
   id "$user" >/dev/null 2>&1 || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin "$user"
 done
-# Official installers: save first, then run; never use curl | bash.
-curl --proto '=https' --tlsv1.2 -fL --retry 3 \
-  https://raw.githubusercontent.com/XTLS/Xray-install/main/install-release.sh -o "$work/xray-install.sh"
-curl --proto '=https' --tlsv1.2 -fL --retry 3 https://get.hy2.sh/ -o "$work/hysteria-install.sh"
+fetch_nodes
 # Current official installer removed -u/--install-user. Our systemd drop-in
 # below selects vps-xray independently of the installer default account.
 project_file scripts/vps-nodes.py "$work/vps-nodes.py"
 project_file scripts/vps-manage.py "$work/vps-manage.py"
 project_file scripts/vps-stability.py "$work/vps-stability.py"
-python3 -c 'import ast,sys; ast.parse(open(sys.argv[1],encoding="utf-8").read())' "$work/vps-stability.py"
-python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$work/vps-nodes.py"
-python3 -c 'import ast,sys; ast.parse(open(sys.argv[1],encoding="utf-8").read())' "$work/vps-manage.py"
+project_file scripts/vps-tune.py "$work/vps-tune.py"
+project_file scripts/vps-ip-https.py "$work/vps-ip-https.py"
+for helper in "$work"/vps-*.py; do
+  python3 -c 'import ast,sys; ast.parse(open(sys.argv[1],encoding="utf-8").read())' "$helper"
+done
 bash -n "$work/xray-install.sh"
 bash -n "$work/hysteria-install.sh"
-bash "$work/xray-install.sh" install --without-geodata
-bash "$work/hysteria-install.sh"
+bash "$work/xray-install.sh" install --without-geodata --local "$work/xray.zip"
+bash "$work/hysteria-install.sh" --local "$work/hysteria"
+rm -f -- "$work/xray.zip" "$work/hysteria"
 systemctl stop xray hysteria-server
 install -m 755 "$work/vps-nodes.py" /usr/local/sbin/vps-nodes
 install -m 755 "$work/vps-manage.py" /usr/local/sbin/vps-manage
 install -m 755 "$work/vps-stability.py" /usr/local/sbin/vps-stability
+install -m 755 "$work/vps-tune.py" /usr/local/sbin/vps-tune
+install -m 755 "$work/vps-ip-https.py" /usr/local/sbin/vps-ip-https
 install -d -m 755 /usr/local/etc /usr/local/etc/xray
 install -d -o root -g vps-hy -m 750 /etc/hysteria
 install -d -m 700 /root/vps-nodes
@@ -241,7 +358,7 @@ write('/etc/hysteria/config.yaml',{
 nodes=[{'name':label+'-VLESS','type':'vless','server':ip,'port':443,
     'uuid':uid,'network':'tcp','tls':True,'udp':True,'flow':'xtls-rprx-vision',
     'servername':sni,'client-fingerprint':'chrome',
-    'reality-opts':{'public-key':public,'short-id':sid}},
+    'reality-opts':{'public-key':public,'short-id':sid,'support-x25519mlkem768':True}},
   {'name':label+'-HY2','type':'hysteria2','server':ip,'port':443,
     'password':password,'sni':'vps-node.local','skip-cert-verify':True,
     'fingerprint':fingerprint,'alpn':['h3']}]
@@ -250,17 +367,16 @@ auto={'name':'Auto / local','type':'fallback','proxies':[nodes[1]['name'], nodes
       'lazy':True,'expected-status':'204'}
 clash={'mixed-port':7890,'allow-lan':False,'mode':'rule','log-level':'info',
   'proxies':nodes,'proxy-groups':[{'name':'PROXY','type':'select',
-  'proxies':[n['name'] for n in nodes]+[auto['name'],'DIRECT']},auto],'rules':['MATCH,PROXY']}
+  'proxies':[auto['name']]+[n['name'] for n in nodes]+['DIRECT']},auto],'rules':['MATCH,PROXY']}
 write(out/'local-nodes.json',{'proxies':nodes})
 write(out/'clash.yaml',clash)
 write('/etc/vps-sub/clash.yaml',clash)
-write('/etc/vps-sub/settings.json',{'token':token})
+write('/etc/vps-sub/settings.json',{'token':token,'listen':'127.0.0.1'})
 v='vless://'+uid+'@'+ip+':443?'+urlencode({'encryption':'none','security':'reality',
     'type':'tcp','flow':'xtls-rprx-vision','sni':sni,'fp':'chrome','pbk':public,'sid':sid})+'#'+quote(label+'-VLESS',safe='')
 h='hysteria2://'+quote(password,safe='')+'@'+ip+':443/?'+urlencode({
     'sni':'vps-node.local','insecure':'1','pinSHA256':fingerprint})+'#'+quote(label+'-HY2',safe='')
 (out/'links.txt').write_text(v+'\n'+h+'\n')
-(out/'subscription.txt').write_text(f'http://{ip}:8080/{token}/clash.yaml\n')
 GENERATE
 VPS_PROJECT_REVISION="$project_revision" python3 <<'RECORD_VERSION'
 import json, os, subprocess
@@ -278,7 +394,7 @@ chown root:vps-sub /etc/vps-sub/clash.yaml /etc/vps-sub/settings.json
 chmod 640 /etc/vps-sub/clash.yaml /etc/vps-sub/settings.json
 chmod 600 /root/vps-nodes/*
 cat > /opt/vps-sub/server.py <<'SUB_SERVER'
-import hmac, json
+import hmac, ipaddress, json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 settings = json.loads(Path('/etc/vps-sub/settings.json').read_text())
@@ -297,11 +413,21 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff')
         self.end_headers()
-        if body: self.wfile.write(data)
+        if body:
+            self.wfile.write(data)
+            # Caddy appends the actual peer. Only trust the loopback proxy.
+            peer = self.client_address[0]
+            if peer == '127.0.0.1' and 'X-Forwarded-For' in self.headers:
+                forwarded = self.headers['X-Forwarded-For'].rsplit(',', 1)[-1].strip()
+                try:
+                    peer = str(ipaddress.ip_address(forwarded))
+                except ValueError:
+                    return
+            print('subscription GET 200 source=' + peer, flush=True)
     def log_message(self, *args): pass  # Never log the secret subscription path.
 ThreadingHTTPServer.daemon_threads = True
 ThreadingHTTPServer.request_queue_size = 32
-ThreadingHTTPServer((settings.get('listen','0.0.0.0'),8080),Handler).serve_forever()
+ThreadingHTTPServer((settings.get('listen','127.0.0.1'),8080),Handler).serve_forever()
 SUB_SERVER
 chmod 644 /opt/vps-sub/server.py
 # Explicit users and low-port capabilities, with group-readable secret files.
@@ -353,6 +479,9 @@ MemoryMax=96M
 WantedBy=multi-user.target
 SUB_UNIT
 /usr/local/bin/xray run -test -config /usr/local/etc/xray/config.json
+if ! /usr/local/sbin/vps-tune --apply; then
+  echo '资源调优未全部应用，节点安装继续。请检查 vps-tune 输出后重试。' >&2
+fi
 systemctl daemon-reload
 systemctl enable --now xray hysteria-server vps-sub
 # Confirm process state, both protocol sockets, and actual local subscription GET.
@@ -362,7 +491,8 @@ from pathlib import Path
 token = json.loads(Path('/etc/vps-sub/settings.json').read_text())['token']
 for attempt in range(15):
     try:
-        subprocess.run(['systemctl','is-active','--quiet','xray','hysteria-server','vps-sub'],check=True)
+        for service in ('xray','hysteria-server','vps-sub'):
+            subprocess.run(['systemctl','is-active','--quiet',service],check=True)
         tcp = subprocess.check_output(['ss','-H','-lntp','sport = :443'],text=True)
         udp = subprocess.check_output(['ss','-H','-lnup','sport = :443'],text=True)
         if 'xray' not in tcp or 'hysteria' not in udp: raise RuntimeError('节点尚未监听')
@@ -379,14 +509,15 @@ for attempt in range(15):
             raise RuntimeError('本机验证失败，请查看以上服务状态及日志') from None
         time.sleep(1)
 VERIFY
+touch /root/vps-nodes/.network-pending
+if [[ ${VPS_IP_HTTPS:-1} == 1 ]]; then touch /root/vps-nodes/.ip-https-pending; fi
 touch /root/vps-nodes/.deploy-complete
 chmod 600 /root/vps-nodes/.deploy-complete
+trap - ERR
+finish_install
 echo '本机服务与订阅检查通过。公网连通和客户端握手仍需客户端测试。'
-echo '订阅地址（包含凭据，请勿公开）：'
-cat /root/vps-nodes/subscription.txt
 echo 'Clash 文件：/root/vps-nodes/clash.yaml'
 echo '节点链接：/root/vps-nodes/links.txt'
-echo '防火墙需放行：实际 SSH 端口/TCP、443/TCP、443/UDP、8080/TCP。脚本未更改防火墙。'
+echo '端口：实际 SSH、443/TCP、443/UDP；IP 证书使用 80/TCP，HTTPS 订阅使用 8443/TCP。'
 echo '维护菜单：重新运行入口且不带参数；命令行：vps-manage --help。'
 echo '可选节点 DNS、定时检查与续期校验：vps-stability --help。'
-echo '可选 HTTPS 使用 8443/TCP（80/TCP 用于证书），启用后订阅后端仅监听回环地址。'

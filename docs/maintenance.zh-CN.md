@@ -1,4 +1,4 @@
-# 维护、网络调优与可选 HTTPS
+# 维护、网络调优与 HTTPS
 
 [返回 README](../README.md) | [English](maintenance.en.md)
 
@@ -8,13 +8,13 @@
 
 新部署安装了 `vps-manage`。旧部署可下载 README 中的 `bootstrap.sh`，执行 `bash /root/bootstrap-vps.sh` 打开相同菜单；也可将本文命令的 `vps-manage` 替换成 `bash /root/bootstrap-vps.sh`。
 
-入口把部署脚本和两个辅助工具固定到同一提交。需要重现项目版本时，可在服务器使用：
+入口将部署脚本和辅助工具固定到同一提交。若需重现某一版，使用该版的入口和完整 SHA。
 
 ```bash
 VPS_DEPLOY_REF=YOUR_FULL_COMMIT_SHA bash /root/bootstrap-vps.sh
 ```
 
-替换完整 SHA；这不固定初次安装时的上游稳定软件。`deployment.json` 记录初始项目与程序版本。维护工具的 `upgrade` 则要求具体稳定版本，并检查官方资产的 SHA256 摘要；若官方接口没有摘要，必须用 `--sha256` 提供自己核对的官方校验值。
+新装所用的版本及 SHA256 在安装脚本中固定。`deployment.json` 记录初始项目与节点程序版本。`upgrade` 要求指定稳定版本，并检查官方资产的 SHA256。若官方接口未提供摘要，需通过 `--sha256` 指定自行核对的校验值。
 
 ## 先检查和备份
 
@@ -29,22 +29,27 @@ Google 诊断分别报告 IPv4 DNS 与 HTTPS 状态。`204` 通常表示连通�
 
 快照保存在 `/root/vps-backups/时间戳-随机串/`，目录 700、文件 600，含 SHA256 清单。包含项目配置、原生/聚合节点、证书私钥、程序和服务文件；不递归复制聚合工具的历史备份，不包含整个操作系统。文件级复制不是一致性磁盘快照，保留多个可用快照，并在恢复后复查证书和服务。
 
-## 旧部署迁移 IPv4 策略
+## 旧部署迁移 IPv4 策略和 REALITY 握手设置
+
+先按 README 下载新版入口，以下命令使用入口自带的管理工具。不要向命令传入服务器 IP。
 
 ```bash
-vps-manage update
-vps-manage update --apply
+bash /root/bootstrap-vps.sh update
+bash /root/bootstrap-vps.sh update --apply
 ```
 
-第一条预览，第二条才执行。它只调整：
+先预览，再应用。以下内容按需更新。
 
 - Xray `direct/freedom` 的 `streamSettings.sockopt.domainStrategy=ForceIPv4`。
 - HY2 默认 `direct` 出站的字符串 `mode: "4"`。
-- 项目原版订阅服务的一行监听表达式，让后续 HTTPS 可以切换回环监听；默认仍为原有 `0.0.0.0:8080`。
+- 旧版订阅服务的监听表达式，保留原有监听地址并支持后续迁移到回环。
+- 本机节点、来源快照和两份 Clash 配置中缺少的 `reality-opts.support-x25519mlkem768` 设为 `true`。保留已设置的 `false`、自定义字段及路由。更新后重新拉取订阅，分别测试 VLESS 和 HY2。
 
-保留端口、密钥、密码、证书、订阅 URL 与其它字段。需要原来三个服务都处于 active，更新前备份，Xray 验证通过后重启节点服务，再检查状态与订阅。失败时尝试回滚。第三方 YAML、自定义 HY2 ACL、多出站或找不到唯一 direct/freedom 时会停止，需要人工审阅。
+原有三个核心服务需要运行。应用前自动备份，仅重启配置有变动的服务。只修复客户端配置时无需重启节点。端口、凭据、证书和订阅 URL 保留。第三方 YAML、自定义 HY2 ACL 和复杂出站可能需要人工审阅。此操作不替换已安装的管理工具，也不把旧 HTTP 链接自动迁移到 HTTPS。
 
 ## 稳定优先的网络调优
+
+新装自动提高缓冲区上限，内核已列出 BBR 时一并启用。手动维护时可如下预览和应用。
 
 ```bash
 vps-manage network
@@ -59,7 +64,30 @@ vps-manage network --bbr --apply
 
 不修改其它 sysctl 文件、不安装新内核、不强行加载模块、不替换现有网卡队列、不关闭 IPv6，也不改系统 DNS、MTU 或防火墙。BBR 不直接控制 HY2 的 QUIC。实际收益取决于线路、CPU、丢包和内存；需要用相同节点、时段和测试文件比较。恢复修改前快照可还原记录的运行值及项目专用文件。
 
+## 小内存主机
+
+`vps-tune` 预览，`vps-tune --apply` 应用。新装时自动执行。非容器主机内存不超过 1 GiB 时，为 Xray 和 HY2 设置 `GOMEMLIMIT=90MiB`，订阅 Caddy 为 `56MiB`。这些是软目标。系统日志默认限制为磁盘 96 MiB、运行时 24 MiB、最长 14 天，已有显式设置优先。启用 rsyslog 且 journald 保留记录时，抑制节点本地重复日志。
+
+仅当没有现有交换配置、根文件系统为 ext4 或 XFS，且创建后仍有至少 1 GiB 可用时，才为 `/vpsdeploy.swapfile` 分配 512 MiB。交换文件和对应的 systemd swap 单元不随项目备份恢复。用 `swapon --show` 和 `journalctl --disk-usage` 复查。
+
+## 默认 IP 证书
+
+[Let's Encrypt 的 IP 证书](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/)有效期为 160 小时。排查客户端握手时可对照 [Mihomo TLS 配置](https://wiki.metacubex.one/config/proxies/tls/)。
+
+首次安装用 acme.sh 的 `shortlived` 配置申请 Let's Encrypt IPv4 证书。保持公网 `80/TCP` 畅通，客户端通过 `8443/TCP` 获取订阅。`vps-ip-cert.timer` 每天检查两次。签发或验证失败时，`8080` 仍仅绑定回环。修复后重跑原安装命令，或在已安装 Caddy 的新版主机执行 `vps-ip-https --apply`。
+
+```bash
+systemctl list-timers vps-ip-cert.timer
+journalctl -u vps-ip-cert.service -n 20 --no-pager
+journalctl -u vps-sub --since "3 days ago" --no-pager
+vps-manage check
+```
+
+新后端记录成功下载的来源 IP，省略私密路径。`127.0.0.1` 可能来自本机检查。多个设备可以共用出口，同一设备也能更换 IP。统计结果只代表下载来源，不能用来确定设备数或证明代理实际使用。备份中的 `/root/vps-ip-acme/` 包含账户和私钥，恢复后应检查证书与续期计时器。
+
 ## 可选 HTTPS
+
+使用自有域名时，首次安装设置 `VPS_IP_HTTPS=0` 跳过 IP 证书。已有 HTTPS 配置需要先人工检查，不能直接覆盖。
 
 1. 准备专用订阅域名，所有 A 记录只指向本 VPS；本自动流程要求该域名没有 AAAA 记录。使用直接 DNS 解析。
 2. 放行 TCP 80 和 TCP 8443。80 用于证书签发和自动续期，8443 用于订阅；原有节点 443 不变。
@@ -99,6 +127,6 @@ vps-manage restore /root/vps-backups/YOUR_SNAPSHOT --apply
 
 升级仅支持 x86_64 / aarch64 的明确稳定版。从对应官方 GitHub Release 获取匹配资产，校验 SHA256 后，只读取压缩包中预期的程序文件。没有自动追随 latest，也不重新运行整个安装器。备份旧程序，保留配置和凭据；程序版本验证、Xray 配置验证或原活跃服务的重启检查失败时尝试回滚。
 
-恢复先校验快照的全部文件路径和摘要，再备份现状，按原权限/用户恢复文件、服务启动状态及记录的网络值。不会重建系统用户或依赖，也不会删除后来增加的所有文件；仅对项目专用网络文件处理“原快照不存在”的情况。恢复旧 HTTPS 配置时要复查当前域名、证书及 8080 是否仍需要收紧。系统重装后的灾难恢复需要额外人工步骤。
+恢复时先验证快照路径与摘要，再备份现状，按原权限恢复文件、服务状态和记录的网络值。预览会列出待移除的项目专用网络文件或失效订阅地址。若恢复到已启用 HTTPS 的状态，证书或订阅校验失败会触发回滚。恢复到签发前的仅本机模式后，可用 `vps-ip-https --apply` 重新启用 IP 证书。系统用户、依赖和交换文件需要另行管理。
 
-官方参考：[Xray Releases](https://github.com/XTLS/Xray-core/releases)、[Hysteria Releases](https://github.com/apernet/hysteria/releases)、[Hysteria 性能指南](https://v2.hysteria.network/docs/advanced/Performance/)、[Caddy 自动 HTTPS](https://caddyserver.com/docs/automatic-https)。
+官方参考包括[Xray Releases](https://github.com/XTLS/Xray-core/releases)、[Hysteria Releases](https://github.com/HyNetworks/hysteria/releases)、[Hysteria 性能指南](https://v2.hysteria.network/docs/advanced/Performance/)、[Caddy 自动 HTTPS](https://caddyserver.com/docs/automatic-https)。

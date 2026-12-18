@@ -27,6 +27,19 @@ def fixtures():
 
 
 class PureTests(unittest.TestCase):
+    def test_only_ip_certificates_require_the_renewal_timer(self):
+        with patch.object(manage, 'active', return_value=True), \
+             patch.object(manage, 'enabled', return_value=False) as enabled, \
+             patch.object(manage, 'https_test') as verify, redirect_stdout(io.StringIO()):
+            self.assertTrue(manage.check_https('sub.example.com'))
+            enabled.assert_not_called()
+            self.assertFalse(manage.check_https('192.0.2.1'))
+            enabled.assert_called_once_with('vps-ip-cert.timer')
+            enabled.return_value = True
+            self.assertTrue(manage.check_https('192.0.2.1'))
+            verify.side_effect = OSError()
+            self.assertFalse(manage.check_https('192.0.2.1'))
+
     def test_ipv4_update_preserves_all_other_fields(self):
         original_x, original_h = fixtures()
         old_x, old_h = copy.deepcopy(original_x), copy.deepcopy(original_h)
@@ -184,6 +197,46 @@ class FilesystemTests(unittest.TestCase):
         transaction.assert_not_called()
         self.assertEqual(manage.path(manage.XRAY).read_bytes(),before)
 
+    def test_handshake_migration_preserves_custom_settings_and_does_not_restart_nodes(self):
+        xray, hy2 = manage.ipv4_configs(*fixtures())
+        manage.path(manage.XRAY).write_bytes(manage.encode(xray))
+        manage.path(manage.HY2).write_bytes(manage.encode(hy2))
+        backend = manage.path('/opt/vps-sub/server.py')
+        backend.parent.mkdir(parents=True)
+        backend.write_text('custom backend')
+        flag = 'support-x25519mlkem768'
+        doc = {'proxies': [
+            {'type':'vless','reality-opts':{'short-id':'example'}},
+            {'type':'vless','reality-opts':{flag:False}},
+            {'type':'http','name':'custom'}],
+            'rules':['MATCH,PROXY']}
+        names = ['/root/vps-nodes/local-nodes.json', '/root/vps-nodes/clash.yaml',
+                 '/etc/vps-sub/clash.yaml', '/root/vps-nodes/sources/branch.json']
+        for name in names:
+            target = manage.path(name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(manage.encode(doc))
+        with patch.object(manage,'active',return_value=True), \
+             patch.object(manage,'command') as command, patch.object(manage,'subscription_test') as verify:
+            manage.update()
+            self.assertEqual(manage.load(names[0]),doc)
+            manage.update(True)
+            verify.assert_called_once()
+            command.assert_not_called()
+        doc['proxies'][0]['reality-opts'][flag] = True
+        for name in names:
+            self.assertEqual(manage.load(name),doc)
+        self.assertFalse(manage.reality_updates())
+
+    def test_hysteria_upgrade_queries_application_release_tag(self):
+        release = {'tag_name':'app/v2.14.1', 'assets':[{
+            'name':'hysteria-linux-arm64', 'digest':'sha256:' + 'a'*64,
+            'browser_download_url':'https://github.com/HyNetworks/hysteria/releases/download/app/v2.14.1/hysteria-linux-arm64'}]}
+        with patch.object(manage.platform,'machine',return_value='aarch64'), \
+             patch.object(manage,'fetch_json',return_value=release) as query:
+            manage.upgrade('hysteria','v2.14.1')
+            query.assert_called_once_with('https://api.github.com/repos/HyNetworks/hysteria/releases/tags/app/v2.14.1')
+
     def test_legacy_backend_bind_migration_does_not_change_default_address(self):
         backend=manage.path('/opt/vps-sub/server.py');backend.parent.mkdir(parents=True)
         backend.write_text("ThreadingHTTPServer(('0.0.0.0',8080),Handler).serve_forever()")
@@ -285,9 +338,57 @@ class FilesystemTests(unittest.TestCase):
             manage.upgrade('hysteria','v2.13.0',True)
         self.assertEqual(binary.read_bytes(),b'original')
 
+    def test_restore_verifies_https_and_rolls_back_expired_certificate(self):
+        ip='203.0.113.10'
+        settings={'listen':'127.0.0.1','https_domain':ip,'token':'fixture-token'}
+        manage.path(manage.SETTINGS).write_bytes(manage.encode(settings))
+        cert=manage.path('/etc/vps-sub-https/chain.pem')
+        cert.parent.mkdir(parents=True)
+        cert.write_bytes(b'expired')
+        with patch.object(manage,'states',return_value={'vps-sub':True,'vps-sub-https':True}):
+            snapshot=manage.backup()
+        cert.write_bytes(b'current')
+        with patch.object(manage,'xray_test'), patch.object(manage,'apply_sysctl') as apply_network, \
+             patch.object(manage,'wait_services') as wait, patch.object(manage,'subscription_test') as local, \
+             patch.object(manage,'https_test',side_effect=OSError('expired')) as verify:
+            with self.assertRaisesRegex(ValueError,'Restored HTTPS'):
+                manage.restore(snapshot,True)
+        self.assertIn('vps-sub-https',wait.call_args.args[0])
+        local.assert_called_once()
+        verify.assert_called_once_with(ip)
+        self.assertEqual(cert.read_bytes(),b'current')
+        self.assertEqual(apply_network.call_count,2)
+        self.assertEqual(self.reset.call_count,2)
+
+    def test_restore_local_only_removes_stale_url_transactionally(self):
+        settings=manage.path(manage.SETTINGS)
+        settings.write_bytes(manage.encode({'token':'fixture-token','listen':'127.0.0.1'}))
+        with patch.object(manage,'states',return_value={'vps-sub':True}):
+            snapshot=manage.backup()
+        live=manage.encode({'token':'fixture-token','listen':'127.0.0.1','https_domain':'sub.example.com'})
+        settings.write_bytes(live)
+        link=manage.path('/root/vps-nodes/subscription.txt')
+        url=b'https://sub.example.com:8443/fixture/clash.yaml\n'
+        link.write_bytes(url)
+        manage.restore(snapshot)
+        self.assertEqual(link.read_bytes(),url)
+        with patch.object(manage,'xray_test'), patch.object(manage,'apply_sysctl'), \
+             patch.object(manage,'wait_services'), patch.object(manage,'subscription_test') as verify:
+            verify.side_effect=ValueError('simulated failure')
+            with self.assertRaisesRegex(ValueError,'simulated failure'):
+                manage.restore(snapshot,True)
+            self.assertEqual(link.read_bytes(),url)
+            self.assertEqual(settings.read_bytes(),live)
+            verify.side_effect=None
+            manage.restore(snapshot,True)
+        self.assertFalse(link.exists())
+        self.assertNotIn('https_domain',manage.load(manage.SETTINGS))
+
     def test_restore_reverts_file_and_pre_tuning_network_state(self):
         original=manage.path(manage.XRAY).read_bytes()
         snapshot=manage.backup()
+        link=manage.path('/root/vps-nodes/subscription.txt')
+        link.write_bytes(b'legacy')
         manage.path(manage.XRAY).write_bytes(b'newer configuration')
         tune=manage.path(manage.NETWORK_FILE);tune.parent.mkdir(parents=True)
         tune.write_text('# Managed by vps-deploy\nnet.core.rmem_max=16777216\n')
@@ -295,6 +396,7 @@ class FilesystemTests(unittest.TestCase):
              patch.object(manage,'wait_services'):
             manage.restore(snapshot,True)
         self.assertEqual(manage.path(manage.XRAY).read_bytes(),original)
+        self.assertEqual(link.read_bytes(),b'legacy')
         self.assertFalse(tune.exists())
         apply_network.assert_called_once()
 

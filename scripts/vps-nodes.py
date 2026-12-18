@@ -2,7 +2,6 @@
 """Local, snapshot-based multi-VPS subscription management. No network fetching."""
 import argparse
 import copy
-import fcntl
 import json
 import os
 import re
@@ -35,7 +34,8 @@ def validate(doc):
     if len(doc['proxies']) > 200:
         raise ValueError('Maximum 200 nodes per source')
     names = set()
-    for n in doc['proxies']:
+    proxies = copy.deepcopy(doc['proxies'])
+    for n in proxies:
         if not isinstance(n, dict):
             raise ValueError('Each node must be an object')
         name = n.get('name')
@@ -52,13 +52,24 @@ def validate(doc):
             opts = n.get('reality-opts')
             if not n.get('uuid') or n.get('tls') is not True or not isinstance(opts, dict) or not opts.get('public-key') or not opts.get('short-id'):
                 raise ValueError('Incomplete VLESS Reality node')
+            opts.setdefault('support-x25519mlkem768', True)
         elif n.get('type') == 'hysteria2':
             if not n.get('password') or not n.get('fingerprint'):
                 raise ValueError('Hysteria2 password and certificate fingerprint are required')
         else:
             raise ValueError('Only project VLESS Reality / Hysteria2 exports are supported')
     # Ignore rules, proxy-groups and other settings in imported files.
-    return {'proxies': copy.deepcopy(doc['proxies'])}
+    return {'proxies': proxies}
+
+
+def read_snapshot(path, changes):
+    original = load(path)
+    snapshot = validate(original)
+    if snapshot['proxies'] != original['proxies']:
+        # Stage migrations alongside the published files, retaining local metadata.
+        original['proxies'] = snapshot['proxies']
+        changes[path] = encode(original)
+    return snapshot
 
 
 def fallback(name, members):
@@ -76,8 +87,15 @@ def pair_group(source, nodes):
     return [fallback('Auto / ' + source, [by_type[t]['name'] for t in ('hysteria2', 'vless')])]
 
 
-def combine(base, local, sources):
+def combine(base, local, sources, previous_sources=None):
     doc = copy.deepcopy(base)
+    # Identify old, managed nodes before an import replaces or removes their snapshot.
+    if previous_sources is None:
+        previous_sources = sources
+    managed = {n['name'] for n in local['proxies']}
+    for source_id, snapshot in previous_sources.items():
+        managed.update(f'[{source_id}] {n["name"]}' for n in snapshot['proxies'])
+    custom = [n for n in doc.get('proxies', []) if n['name'] not in managed]
     proxies = copy.deepcopy(local['proxies'])
     automatic = pair_group('local', proxies)
     for source_id, snapshot in sorted(sources.items()):
@@ -87,6 +105,7 @@ def combine(base, local, sources):
             node['name'] = f'[{source_id}] {node["name"]}'
             proxies.append(node)
         automatic.extend(pair_group(source_id, proxies[start:]))
+    proxies.extend(custom)
     if len(proxies) > 1000:
         raise ValueError('Maximum 1000 aggregated nodes')
     names = [n['name'] for n in proxies]
@@ -94,9 +113,11 @@ def combine(base, local, sources):
         raise ValueError('Names collide after prefixing; choose another source ID')
     doc['proxies'] = proxies
     groups = []
+    selector = {'name': 'PROXY', 'type': 'select'}
     for g in doc.get('proxy-groups', []):
         name = g.get('name', '')
         if name == 'PROXY':
+            selector = g
             continue
         if re.fullmatch(r'Auto / [a-zA-Z0-9_-]+', name) and g == fallback(name, g.get('proxies')):
             if any(name in other.get('proxies', []) for other in doc.get('proxy-groups', [])
@@ -105,11 +126,19 @@ def combine(base, local, sources):
             continue
         groups.append(g)
     auto_names = [g['name'] for g in automatic]
-    choices = names + auto_names + ['DIRECT']
-    all_names = choices + [g['name'] for g in groups]
-    if len(all_names) != len(set(all_names)):
+    all_names = names + auto_names + [g['name'] for g in groups]
+    available = set(all_names)
+    if len(all_names) != len(available) or available.intersection({'DIRECT', 'REJECT', 'PROXY'}):
         raise ValueError('Group name conflict; review custom groups')
-    doc['proxy-groups'] = [{'name': 'PROXY', 'type': 'select', 'proxies': choices}] + automatic + groups
+    # Keep the user's first choice (including a manual selection) across rebuilds.
+    previous = selector.get('proxies', [])
+    retained = [name for name in previous if name in available]
+    if previous[:1] == ['DIRECT']:
+        retained.insert(0, 'DIRECT')
+    if not retained and 'Auto / local' in auto_names:
+        retained.append('Auto / local')
+    selector['proxies'] = list(dict.fromkeys(retained + names + auto_names + ['DIRECT']))
+    doc['proxy-groups'] = [selector] + automatic + groups
     return doc
 
 
@@ -183,6 +212,8 @@ def parser():
 
 
 def run(args):
+    import fcntl
+
     if os.geteuid() != 0:
         raise ValueError('Run as root')
     if not PUBLISHED.is_file() or not (STATE / 'clash.yaml').is_file():
@@ -191,17 +222,21 @@ def run(args):
     with (STATE / '.nodes.lock').open('a') as lock:
         os.chmod(lock.name, 0o600)
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.command == 'url':
+            url = STATE / 'subscription.txt'
+            if not url.is_file():
+                raise ValueError('No subscription URL yet. Use the private clash.yaml via SSH or finish HTTPS setup.')
+            print(url.read_text().strip())
+            return
         local_path = STATE / 'local-nodes.json'
         base = load(STATE / 'clash.yaml')
         if not local_path.is_file():
             raise ValueError('Missing local-nodes.json; follow the legacy migration section first')
-        local = validate(load(local_path))
+        changes = {}
+        local = read_snapshot(local_path, changes)
         sources_dir = STATE / 'sources'
         sources_dir.mkdir(mode=0o700, exist_ok=True)
-        sources = {p.stem: validate(load(p)) for p in sorted(sources_dir.glob('*.json'))}
-        if args.command == 'url':
-            print((STATE / 'subscription.txt').read_text().strip())
-            return
+        sources = {p.stem: read_snapshot(p, changes) for p in sorted(sources_dir.glob('*.json'))}
         if args.command == 'export':
             target = args.file.expanduser().absolute()
             if target.exists():
@@ -218,7 +253,7 @@ def run(args):
                 print(f'{source}: {len(doc["proxies"])} nodes')
             print('Total:', len(local['proxies']) + sum(len(d['proxies']) for d in sources.values()))
             return
-        changes = {}
+        previous_sources = sources.copy()
         if args.command in {'import', 'remove'}:
             if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}', args.source) or args.source == 'local':
                 raise ValueError('Source ID: 1–32 letters/digits/_/-, cannot be local')
@@ -231,7 +266,7 @@ def run(args):
                     raise ValueError('Unknown source ID')
                 del sources[args.source]
                 changes[source_path] = None
-        merged = combine(base, local, sources)
+        merged = combine(base, local, sources, previous_sources)
         data = encode(merged)
         changes[STATE / 'clash.yaml'] = data
         changes[PUBLISHED] = data

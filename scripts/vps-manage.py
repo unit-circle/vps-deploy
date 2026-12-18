@@ -26,7 +26,7 @@ import urllib.request
 import zipfile
 
 ROOT = Path('/')
-SERVICES = ('xray', 'hysteria-server', 'vps-sub', 'vps-sub-https')
+SERVICES = ('xray', 'hysteria-server', 'vps-sub', 'vps-sub-https', 'vps-ip-cert.timer')
 NETWORK_KEYS = ('net.core.rmem_max', 'net.core.wmem_max', 'net.ipv4.tcp_congestion_control')
 MANAGED = (
     '/usr/local/etc/xray', '/etc/hysteria', '/root/vps-nodes', '/etc/vps-sub',
@@ -37,6 +37,10 @@ MANAGED = (
     '/etc/systemd/system/vps-sub.service', '/etc/systemd/system/vps-sub-https.service',
     '/usr/local/sbin/vps-nodes', '/usr/local/sbin/vps-manage',
     '/usr/local/sbin/vps-stability', '/etc/vps-deploy-dns',
+    '/usr/local/sbin/vps-tune', '/usr/local/sbin/vps-ip-https', '/root/vps-ip-acme',
+    '/etc/systemd/system/vps-ip-cert.service', '/etc/systemd/system/vps-ip-cert.timer',
+    '/etc/systemd/system/vps-sub-https.service.d',
+    '/etc/systemd/journald.conf.d/85-vps-limits.conf', '/etc/rsyslog.d/35-vps-node-logs.conf',
     '/etc/systemd/system/vps-node-health.service', '/etc/systemd/system/vps-node-health.timer',
     '/usr/local/bin/xray', '/usr/local/bin/hysteria', '/usr/local/bin/caddy',
     '/etc/sysctl.d/90-vps-deploy.conf', '/etc/vps-sub-https', '/var/lib/vps-sub-https',
@@ -155,7 +159,8 @@ def backup():
         for item in sources:
             name = '/' + item.relative_to(ROOT).as_posix()
             regular(name)
-            if item.is_dir() or '/backups/' in name or item.name.endswith('.lock'):
+            if (item.is_dir() or '/backups/' in name or item.name.endswith('.lock')
+                    or name in ('/root/vps-nodes/.network-pending', '/root/vps-nodes/.ip-https-pending')):
                 continue
             if not item.is_file():
                 raise ValueError('Unsupported managed file type')
@@ -329,6 +334,27 @@ def ipv4_configs(xray, hy2):
     return xray, hy2
 
 
+def reality_updates():
+    """Migrate existing project snapshots without rebuilding user routing rules."""
+    changes = {}
+    names = ['/root/vps-nodes/local-nodes.json', '/root/vps-nodes/clash.yaml', '/etc/vps-sub/clash.yaml']
+    sources = regular('/root/vps-nodes/sources')
+    names.extend('/root/vps-nodes/sources/' + f.name for f in sorted(sources.glob('*.json')))
+    for name in names:
+        if not regular(name).is_file():
+            continue
+        doc = load(name)
+        changed = False
+        for node in doc['proxies']:
+            opts = node.get('reality-opts')
+            if node.get('type') == 'vless' and isinstance(opts, dict) and 'support-x25519mlkem768' not in opts:
+                opts['support-x25519mlkem768'] = True
+                changed = True
+        if changed:
+            changes[name] = encode(doc)
+    return changes
+
+
 def update(apply=False):
     old_x, old_h = load(XRAY), load(HY2)
     new_x, new_h = ipv4_configs(old_x, old_h)
@@ -339,7 +365,8 @@ def update(apply=False):
     new_bind = "ThreadingHTTPServer((settings.get('listen','0.0.0.0'),8080),Handler).serve_forever()"
     if source.count(old_bind) == 1:
         changes[backend] = source.replace(old_bind, new_bind).encode()
-    print('Migration: IPv4 outbounds and optional loopback binding support for the project subscription backend.')
+    changes.update(reality_updates())
+    print('Migration: IPv4 outbounds, REALITY client compatibility and loopback binding support.')
     if not changes:
         print('Already configured; no changes.')
         return
@@ -349,9 +376,17 @@ def update(apply=False):
     if not all(active(s) for s in SERVICES[:3]):
         raise ValueError('The three existing services must be active before migration')
     def finish():
-        xray_test()
-        command(['systemctl', 'restart', 'xray', 'hysteria-server'])
-        wait_services(SERVICES[:3])
+        restart = []
+        if XRAY in changes:
+            xray_test()
+            restart.append('xray')
+        if HY2 in changes:
+            restart.append('hysteria-server')
+        if backend in changes:
+            restart.append('vps-sub')
+        if restart:
+            command(['systemctl', 'restart', *restart])
+            wait_services(SERVICES[:3])
         subscription_test()
     transactional(changes, finish)
 
@@ -519,6 +554,8 @@ def https(domain, email, apply=False):
         command(['systemctl', 'enable', 'vps-sub-https'])
     transactional(changes, finish, {'/etc/vps-sub-https/Caddyfile':0o644,
                                   '/etc/systemd/system/vps-sub-https.service':0o644})
+    # The operator chose a domain after an unsuccessful first IP certificate order.
+    regular('/root/vps-nodes/.ip-https-pending').unlink(missing_ok=True)
     print('Trusted HTTPS verified. Refresh clients using subscription.txt; public HTTP backend is closed.')
 
 
@@ -529,7 +566,7 @@ def release_asset(component, version, machine):
     if component == 'xray':
         return 'XTLS/Xray-core', 'Xray-linux-' + ('64' if arch == 'amd64' else 'arm64-v8a') + '.zip', 'xray'
     if component == 'hysteria':
-        return 'apernet/hysteria', 'hysteria-linux-' + arch, None
+        return 'HyNetworks/hysteria', 'hysteria-linux-' + arch, None
     if component == 'caddy':
         return 'caddyserver/caddy', 'caddy_' + version[1:] + '_linux_' + arch + '.tar.gz', 'caddy'
     raise ValueError('Unknown component')
@@ -543,7 +580,10 @@ def fetch_json(url):
 
 def upgrade(component, version, apply=False, checksum=None):
     repo, name, member = release_asset(component, version, platform.machine())
-    release = fetch_json('https://api.github.com/repos/' + repo + '/releases/tags/' + version)
+    tag = 'app/' + version if component == 'hysteria' else version
+    release = fetch_json('https://api.github.com/repos/' + repo + '/releases/tags/' + tag)
+    if release.get('tag_name', tag) != tag:
+        raise ValueError('Unexpected release tag')
     if release.get('draft') or release.get('prerelease'):
         raise ValueError('Prerelease/draft versions are not accepted')
     matches = [a for a in release.get('assets', []) if a.get('name') == name]
@@ -558,7 +598,8 @@ def upgrade(component, version, apply=False, checksum=None):
     if checksum and published and checksum.lower() != published.lower():
         raise ValueError('Provided checksum differs from the official asset digest')
     url = asset['browser_download_url']
-    if not url.startswith('https://github.com/' + repo + '/releases/download/'):
+    repos = [repo] + (['apernet/hysteria'] if component == 'hysteria' else [])
+    if not any(url.startswith('https://github.com/' + r + '/releases/download/') for r in repos):
         raise ValueError('Unexpected release download URL')
     print('Explicit binary version:', component, version, name)
     print('Expected SHA256:', expected.lower())
@@ -609,6 +650,27 @@ def upgrade(component, version, apply=False, checksum=None):
     print('Requested binary installed; credentials and configurations preserved.')
 
 
+def check_https(domain):
+    running = active('vps-sub-https')
+    print('HTTPS service: ' + ('active' if running else 'inactive'))
+    try:
+        ipaddress.IPv4Address(domain)
+    except ipaddress.AddressValueError:
+        pass  # Caddy manages domain certificate renewals internally.
+    else:
+        timer = 'vps-ip-cert.timer'
+        scheduled = active(timer) and enabled(timer)
+        print('IP certificate renewal timer: ' + ('ready' if scheduled else 'inactive or disabled'))
+        running &= scheduled
+    try:
+        https_test(domain)
+        print('HTTPS trust, hostname and content: OK')
+    except (OSError, ValueError, http.client.HTTPException):
+        print('HTTPS trust, hostname or content check failed')
+        return False
+    return running
+
+
 def check(google=False):
     ok = True
     for service in SERVICES[:3]:
@@ -648,18 +710,14 @@ def check(google=False):
                    if inbound.get('streamSettings', {}).get('security') == 'reality'
                    for c in inbound.get('settings', {}).get('clients', [])}
     vless = [n for n in native if n.get('type') == 'vless']
+    if reality_updates():
+        print('REALITY handshake setting missing. Preview the migration with vps-manage update.')
     reality_ok = bool(vless) and all(n.get('tls') is True and n.get('uuid') in reality_ids for n in vless)
     print('HY2 certificate pin/password and Reality client consistency: ' + str(pin_ok and reality_ok))
     ok &= pin_ok and reality_ok
-    if load(SETTINGS).get('https_domain'):
-        print('HTTPS service: ' + ('active' if active('vps-sub-https') else 'inactive'))
-        ok &= active('vps-sub-https')
-        try:
-            https_test(load(SETTINGS)['https_domain'])
-            print('HTTPS trust, hostname and content: OK')
-        except (OSError, ValueError, http.client.HTTPException):
-            print('HTTPS trust, hostname or content check failed')
-            ok = False
+    domain = load(SETTINGS).get('https_domain')
+    if domain:
+        ok &= check_https(domain)
     if google:
         print('Google diagnostics test native VPS IPv4, not a complete client proxy handshake.')
         for host, route in [('www.google.com','/generate_204'), ('accounts.google.com','/'), ('www.gstatic.com','/generate_204')]:
@@ -703,8 +761,19 @@ def restore(directory, apply=False):
         if not path(NETWORK_FILE).read_text().startswith('# Managed by vps-deploy\n'):
             raise ValueError('Current network tuning file is not project-managed')
         changes[NETWORK_FILE] = None
+    running = {s:bool(manifest.get('services', {}).get(s)) for s in SERVICES}
+    # The first network backup predates HTTPS. A stale link would still be
+    # advertised by the CLI after restoring this loopback-only configuration.
+    link = '/root/vps-nodes/subscription.txt'
+    if (SETTINGS in changes and link not in changes and not running['vps-sub-https']
+            and regular(link).is_file()):
+        settings = json.loads(changes[SETTINGS].read_text(encoding='utf-8-sig'))
+        if settings.get('listen') == '127.0.0.1' and not settings.get('https_domain'):
+            changes[link] = None
     print('Verified snapshot:', directory, '; files:', len(changes))
-    print('Restores saved files; does not delete files created after the snapshot.')
+    for name, data in changes.items():
+        if data is None:
+            print('Remove managed file absent from snapshot:', name)
     if not apply:
         print('Preview only. Add --apply to back up the present state and restore.')
         return
@@ -716,11 +785,18 @@ def restore(directory, apply=False):
     def finish():
         xray_test()
         apply_sysctl(values)
-        reset_services({s:bool(manifest.get('services', {}).get(s)) for s in SERVICES},
-                       {s:bool(manifest.get('enabled', {}).get(s)) for s in SERVICES})
-        wait_services([s for s in SERVICES[:3] if manifest.get('services', {}).get(s)])
-        if manifest.get('services', {}).get('vps-sub'):
+        reset_services(running, {s:bool(manifest.get('enabled', {}).get(s)) for s in SERVICES})
+        wait_services([s for s in SERVICES if running[s]])
+        if running['vps-sub']:
             subscription_test()
+        if running['vps-sub-https']:
+            domain = load(SETTINGS).get('https_domain')
+            if not domain:
+                raise ValueError('Missing HTTPS hostname in restored settings')
+            try:
+                https_test(domain)
+            except (OSError, ValueError, http.client.HTTPException):
+                raise ValueError('Restored HTTPS certificate or subscription verification failed') from None
     transactional(changes, finish, modes, owners, rollback_runtime=lambda:apply_sysctl(previous_network))
 
 

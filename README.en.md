@@ -4,39 +4,39 @@
 
 Deploy **VLESS Reality + Hysteria2** on a fresh Ubuntu / Debian VPS, generate a Clash / Mihomo subscription, and use a menu for checks, backups, configuration migrations and explicit-version upgrades.
 
-The default keeps the VPS's native exit and selects IPv4 outbound traffic. Network tuning and subscription HTTPS are optional, explicit actions.
+Fresh installs use the VPS's native IPv4 egress, tune the network and request an HTTPS subscription certificate for the public IPv4 address. No domain purchase is required.
 
-> Validation: local syntax, artifact-generation, subscription-service and maintenance-logic tests are available. The complete version still requires real-VPS installation, kernel-tuning and public ACME acceptance. This is not an official Evoxt product.
+> Tests cover configuration generation, subscription handling, retries and rollback. Verify public certificate issuance and both client connections on the target VPS. This is a community project.
 
 ### Protocol fallback and optional maintenance
 
-New subscriptions include `Auto / local` under `PROXY` and retain the original first choice. With the updated `vps-nodes rebuild`, each source containing exactly one HY2 and one VLESS node on the same server gets an `Auto / source-id` group. Select it to prefer HY2 and fall back to VLESS. Mihomo checks on demand every 60 seconds with a four-second timeout. Existing connections may need to reconnect. A shared egress failure can affect both protocols.
+Fresh profiles select `Auto / local` first in `PROXY`. Mihomo prefers HY2 and falls back to VLESS, with on-demand checks every 60 seconds and a four-second timeout. Manual selection is still available. Both protocols share one exit and existing connections may need to reconnect. The updated `vps-nodes rebuild` preserves a valid first choice and adds `Auto / source-id` for a single HY2/VLESS pair on the same server per source.
 
-New installations include `vps-stability`. DNS changes and monitoring are opt-in. For existing hosts, read the [maintenance and rollback guide](docs/stability.md#english) before making changes. The certificate check supports an existing ACME IP certificate and does not issue one.
+Mihomo subscriptions set `reality-opts.support-x25519mlkem768: true` for VLESS REALITY to address `REALITY authentication failed` on affected clients. Imports, rebuilds and migrations preserve an explicit `false`. Refresh the profile and test each node separately. DNS and monitoring via `vps-stability` remain [opt-in](docs/stability.md#english).
 
 ## Quick start
 
-Connect to a fresh VPS by SSH as root and prepare the prerequisites:
+Log in to a fresh VPS as root. Allow your SSH port, `443/TCP`, `443/UDP`, `80/TCP` and `8443/TCP` in both firewalls. Install missing prerequisites if needed.
 
 ```bash
 apt-get update && apt-get install -y curl ca-certificates python3 util-linux
 ```
 
-Download the launcher and open the menu:
+Replace `YOUR_PUBLIC_IPV4` with the public IPv4 address. Change `Seoul` to your preferred label. Run this command to install both nodes and generate the subscription.
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fL --retry 3 https://raw.githubusercontent.com/unit-circle/vps-deploy/main/bootstrap.sh -o /root/bootstrap-vps.sh && bash /root/bootstrap-vps.sh
+curl --proto '=https' --tlsv1.2 -fL --retry 3 https://raw.githubusercontent.com/unit-circle/vps-deploy/main/bootstrap.sh -o /root/bootstrap-vps.sh && bash /root/bootstrap-vps.sh YOUR_PUBLIC_IPV4 "Seoul"
 ```
 
-The launcher downloads the deployment script and companion tools at **one Git commit**, records that revision and validates syntax. The local bundle remains available for review and reuse. Fresh installation still uses the official stable installers and records the installed versions. Pinning the project does not pin upstream software.
+The launcher fetches one Git revision and checks syntax. Fresh installs pin Xray `v26.11.9`, Hysteria `v2.14.1`, Caddy `v2.11.9` and acme.sh `3.1.8` and check the SHA256 of downloaded installers and binaries. An existing Caddy binary is reused. Targets include x86_64 and aarch64 Ubuntu 22.04 / 24.04 and Debian 12 / 13 with systemd. Ubuntu 24.04 is recommended.
 
-The parameter-based installation remains available:
+For the maintenance menu, run the downloaded launcher without arguments.
 
 ```bash
-bash /root/bootstrap-vps.sh YOUR_PUBLIC_IPV4 "Osaka"
+bash /root/bootstrap-vps.sh
 ```
 
-Replace `YOUR_PUBLIC_IPV4` with the VPS public IPv4. Intended targets are Ubuntu 22.04 / 24.04 and Debian 12 / 13 with systemd; Ubuntu 24.04 is the preferred starting point. Existing configurations and credentials are never overwritten by installation. Other distributions, architectures and providers require real-host acceptance.
+Use `vps-nodes url` in your private SSH session to retrieve the URL. If IP certificate issuance fails after both nodes are installed, fix connectivity and rerun the same command. Pending steps resume with the original credentials. Use the migration instructions below for existing hosts.
 
 ## Menu actions
 
@@ -45,9 +45,9 @@ Replace `YOUR_PUBLIC_IPV4` with the VPS public IPv4. Intended targets are Ubuntu
 | Fresh installation | Validate the OS, IP, label and ports; install both protocols and verify local services |
 | Status and Google checks | Inspect services, sockets, IPv4 settings, permissions, certificate consistency and native IPv4 HTTPS |
 | Private full backup | Save project configuration, credentials, certificates, tools, units and node binaries |
-| IPv4 migration | Preserve existing fields while updating outbounds and adding optional backend loopback-binding support |
+| Migration | Update IPv4 outbounds, add missing REALITY compatibility settings and support legacy backend binding |
 | Network tuning | Preview buffer maxima and optionally select BBR already available in the kernel |
-| Optional subscription HTTPS | Trusted certificates with renewal on a dedicated TCP 8443 listener |
+| Custom domain HTTPS | Configure a domain certificate and renewal when HTTPS has not yet been set up |
 | Explicit-version upgrade | Select a stable Xray / Hysteria / Caddy version and verify SHA256 before replacing one binary |
 | Restore backup | Verify a same-host snapshot, back up the present state and restore saved files |
 | Show private subscription | Display the credential-bearing URL |
@@ -59,11 +59,11 @@ Configuration migrations, tuning, HTTPS, binary upgrades and restores preview fi
 - VLESS uses Reality / Vision. The `decryption: none` setting does not mean the Reality transport is unencrypted.
 - Hysteria2 uses TLS and a random authentication password. Without a domain, clients must retain the self-signed certificate's `fingerprint` / URI `pinSHA256`; `skip-cert-verify` alone is not an authentication guarantee.
 - Services use dedicated users, restricted file permissions and systemd protection options. Checks compare certificate validity, pins and native client credentials.
-- **Default HTTP subscription downloads are not encrypted.** The random URL path authenticates requests but does not replace HTTPS. Without a domain, SSH can transfer the configuration for local import. Do not submit real subscriptions to public converters.
+- The default URL is `https://PUBLIC_IPV4:8443/random-path/clash.yaml`. The backend listens on `127.0.0.1:8080` only. Certificate trust, the IP and the profile body are checked before saving the URL. Keep it private.
 
-Optional HTTPS uses `https://your-subscription-domain:8443/random-path/clash.yaml`, preserving node TCP / UDP 443. Set only A records pointing directly to the VPS; this automated workflow requires no AAAA record for the subscription hostname. TCP 80 is used for ACME HTTP-01 issuance and renewal, and TCP 8443 serves subscriptions. DNS and firewall rules are not changed automatically.
+Keep `80/TCP` publicly reachable for Let's Encrypt HTTP-01 validation and renewal. `vps-ip-cert.timer` checks twice a day. For SSH-only retrieval of `/root/vps-nodes/clash.yaml`, use `VPS_IP_HTTPS=0 bash /root/bootstrap-vps.sh YOUR_PUBLIC_IPV4 "Seoul"` on the first install.
 
-Install a verified Caddy binary through the explicit-version menu, then choose HTTPS and supply a domain and ACME contact email. The tool verifies certificate trust, hostname and subscription contents before accepting the new URL. The backend becomes `127.0.0.1:8080`; clients must update their subscription URL. See [maintenance](docs/maintenance.en.md#optional-https).
+For a custom hostname, start with `VPS_IP_HTTPS=0` and follow the [Caddy and domain instructions](docs/maintenance.en.md#optional-https). The domain workflow stops if HTTPS is already configured.
 
 ## Networking and Google
 
@@ -89,7 +89,7 @@ outbounds:
 
 Xray applies this strategy to destination domain resolution, without falling back to IPv6 when no IPv4 result exists. It does not convert a literal IPv6 destination supplied by a client to IPv4. Hysteria2's `"4"` mode uses IPv4 only. [Xray reference](https://xtls.github.io/config/transports/sockopt.html), [Hysteria2 reference](https://v2.hysteria.network/docs/advanced/Full-Server-Config/#customizing-direct-outbound).
 
-Tuning raises the relevant socket-buffer maxima to at least 16 MiB without lowering larger existing values. BBR is opt-in and requires reported kernel support. No kernel installation, active-interface queue replacement, IPv6 disabling or system DNS, MTU or firewall changes are performed. TCP BBR and Hysteria2 QUIC congestion control operate at different layers; larger values do not guarantee higher throughput. [Hysteria2 performance guide](https://v2.hysteria.network/docs/advanced/Performance/).
+Fresh installs raise `net.core.rmem_max` and `net.core.wmem_max` to at least 16 MiB and enable BBR when the kernel already lists it. BBR only affects TCP. DNS, MTU, IPv6 and firewall settings remain unchanged. On non-container hosts with at most 1 GiB of RAM, the installer also bounds logs, sets Go memory targets and adds 512 MiB of swap when safe. See the [resource settings](docs/maintenance.en.md) and [Hysteria2 performance guide](https://v2.hysteria.network/docs/advanced/Performance/).
 
 Google checks test IPv4 DNS and HTTPS responses from Google, Accounts and Gstatic through the **native VPS exit**. Clients must still test actual requests through VLESS and HY2 separately. Location can also depend on IP data, device location and account activity. The script does not falsify location, replace the exit or guarantee Gmail links or regional identification. [Google location help](https://support.google.com/websearch/answer/179386?hl=en).
 
@@ -100,11 +100,11 @@ Google checks test IPv4 DNS and HTTPS responses from Google, Accounts and Gstati
 | TCP | Actual SSH port, commonly 22 | Administration |
 | TCP | 443 | VLESS Reality |
 | UDP | 443 | Hysteria2 |
-| TCP | 8080 | Default HTTP subscription; backend becomes loopback-only after HTTPS |
-| TCP | 80 | Optional HTTPS certificate issuance and renewal |
-| TCP | 8443 | Optional HTTPS subscription |
+| TCP | 80 | Public IP certificate issuance and renewal |
+| TCP | 8443 | HTTPS subscription, optionally restricted to client IPs |
+| TCP | 8080 | Loopback backend only, no public rule needed |
 
-Allow the appropriate rules in both the cloud firewall and UFW if both are enabled. The script never changes these rules automatically. Public 8080 can be restricted after HTTPS is enabled.
+Allow required ports in both the cloud firewall and UFW when both are enabled. SSH-only installations can omit ports 80 and 8443.
 
 ## Use and maintenance
 
@@ -121,7 +121,7 @@ vps-manage network
 
 Migration and tuning previews do not restart services. Execute through menu confirmation or add `--apply` as described in [maintenance](docs/maintenance.en.md). There is no unversioned automatic upgrade; read the selected upstream release notes first.
 
-On older deployments without `vps-manage`, download the launcher above and use its menu or `bash /root/bootstrap-vps.sh check --google`. Do not reinstall to migrate. Custom YAML, ACLs and complex outbounds can require manual review; the tool stops instead of rewriting unknown configurations.
+On older hosts, download the current `bootstrap.sh` and run `bash /root/bootstrap-vps.sh update` without an IP to preview changes. Run `bash /root/bootstrap-vps.sh update --apply` to back up and migrate. Existing subscription URLs stay intact. Also [update the aggregation tool](docs/multi-server.en.md) on hubs to retain compatibility on future rebuilds.
 
 ## Multiple servers, one subscription
 
@@ -143,21 +143,21 @@ Refresh A's subscription for four nodes. Reusing a source ID replaces its snapsh
 
 | Path | Contents |
 |---|---|
-| `/root/vps-nodes/subscription.txt` | Current secret subscription URL |
+| `/root/vps-nodes/subscription.txt` | Verified private URL, absent in SSH-only mode |
 | `/root/vps-nodes/local-nodes.json` | Native nodes |
 | `/root/vps-nodes/clash.yaml` | Aggregated client configuration |
 | `/root/vps-nodes/deployment.json` | Initial versions and recent controlled upgrade metadata |
 | `/usr/local/etc/xray/config.json` | Xray server configuration |
 | `/etc/hysteria/` | HY2 configuration, certificate and private key |
 | `/etc/vps-sub/` | Subscription settings and published configuration |
-| `/etc/vps-sub-https/` | Optional Caddy configuration |
-| `/etc/sysctl.d/90-vps-deploy.conf` | Optional network tuning |
+| `/etc/vps-sub-https/` and `/root/vps-ip-acme/` | Caddy configuration, IP certificate and private ACME state |
+| `/etc/sysctl.d/90-vps-deploy.conf` | Project network tuning |
 | `/root/vps-backups/` | Private maintenance snapshots, including binaries and credentials |
 | `/root/vps-nodes/backups/` | Aggregation-tool backups |
 
 Project `.yaml` files contain JSON and require no YAML dependency. Maintenance does not automatically rewrite arbitrary third-party YAML.
 
-Snapshots are root-readable file backups, **not encrypted disk images**, and may take tens to hundreds of MiB. Restoration targets the same deployed host, restores saved files and recorded network values, and does not recreate users or system dependencies or bulk-delete later files. A dedicated project tuning file is removed if absent in the snapshot. Encrypt backups separately before transferring them.
+Root-only snapshots are unencrypted and can take tens to hundreds of MiB. Restore files and network values on the same deployed host. Review the preview for removal of a project tuning file absent from the snapshot or a stale URL when restoring a loopback-only profile. Manage users, dependencies and swap separately. Encrypt backups before transfer.
 
 ## Guides and checks
 
@@ -177,4 +177,4 @@ On Windows, use `python -X utf8 -m unittest discover -s tests -v`. Tests locate 
 
 Coupon and referral details await the maintainer. Any commission relationship will be disclosed. Actual terms and eligibility come from the provider checkout and do not affect script functionality.
 
-Maintenance version: 2026-11-01. Never commit real nodes, passwords, private keys or subscription URLs.
+Maintenance version 2026-12-19. Never commit real nodes, passwords, private keys or subscription URLs.
