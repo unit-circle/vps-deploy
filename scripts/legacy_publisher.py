@@ -1,10 +1,12 @@
 """Legacy Hysteria file publisher. No URL, UUID or password goes to the terminal."""
 import contextlib
+import hashlib
 import http.client
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import signal
 import socket
 import ssl
@@ -16,6 +18,7 @@ import time
 from urllib.parse import quote
 
 import legacy_profiles as profiles
+import mobile
 
 ROOT = Path('/etc/hysteria/sub')
 BACKUPS = Path('/root/vps-backups')
@@ -45,9 +48,11 @@ def download(address, name):
     try:
         with socket.create_connection(('127.0.0.1', 8443), timeout=5) as sock:
             conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=address)
-            conn.request('GET', '/' + quote(name, safe=''),
+            conn.request('GET', '/' + quote(name, safe='/'),
                          headers={'Host': address + ':8443', 'Cache-Control': 'no-cache'})
             response = conn.getresponse()
+            if not name and response.status in (401, 403, 404):
+                return b''
             require(response.status == 200, 'Subscription HTTPS request failed')
             return response.read(LIMIT + 1)
     finally:
@@ -83,14 +88,42 @@ def replace(path, expected, data):
         Path(tmp).unlink(missing_ok=True)
 
 
+def create_private(path, data, reference=None):
+    # Publish a complete file, without replacing a concurrent operator edit.
+    parent = ROOT.parent if reference else path.parent
+    fd, tmp = tempfile.mkstemp(dir=parent, prefix='.legacy-')
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            if reference:
+                meta = inspect(reference)
+                os.fchown(fd, meta.st_uid, meta.st_gid)
+                os.fchmod(fd, stat.S_IMODE(meta.st_mode))
+            f.write(data)
+            f.flush()
+            os.fsync(fd)
+        os.link(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
 class Publication:
-    def __init__(self, address, node, previous):
+    def __init__(self, address, node, previous, enable_mobile=False):
         self.address, self.node = address, node
         self.applied = []
         require(ROOT.resolve() == ROOT and ROOT.is_dir() and not ROOT.stat().st_mode & 0o002,
                 'Expected a private Hysteria subscription directory')
         self.before = {}
+        record = BACKUPS / 'legacy-mobile' / 'mobile.json'
+        self.created = {}
+        self.phone = None
+        if record.exists():
+            require(record.resolve() == record and record.is_file(), 'Invalid mobile record')
+            meta = json.loads(record.read_bytes())
+            require(meta['host'] == address, 'Unexpected mobile record')
+            self.phone = mobile.static_route(ROOT, meta)[1:]
         for path in sorted(ROOT.iterdir()):
+            if self.phone and path == (ROOT / self.phone).parent:
+                continue
             if inspect(path).st_size:
                 require(len(self.before) < 2, 'More than two nonempty subscription files')
                 self.before[path.name] = path.read_bytes()
@@ -99,7 +132,30 @@ class Publication:
         self.after = profiles.plan(self.before, node, previous)
         require(self.before.keys() == self.after.keys(), 'Unexpected path change')
         self.pair = profiles.resolve(self.after, node)
-        self.changed = [key for key in self.before if self.after[key] != self.before[key]]
+        self.new_phone = False
+        if enable_mobile or self.phone:
+            index = download(address, '')
+            require(len(index) <= LIMIT and not any(quote(name, safe='').encode() in index
+                                                     for name in self.before),
+                    'Subscription directory exposes file names. Disable directory listing')
+            self.source, = [key for key, value in self.after.items() if b':' in value]
+            try:
+                profile = profiles.yaml.load(self.after[self.source].decode(), Loader=profiles._Loader)
+                body = mobile.render(profile)
+            except Exception:
+                raise PublisherError('Invalid mobile profile') from None
+            require(len(body) <= LIMIT, 'Mobile profile too large')
+            if self.phone:
+                path = ROOT / self.phone
+                require(inspect(path).st_size, 'Missing mobile subscription')
+                self.before[self.phone] = path.read_bytes()
+                self.verify(self.before)
+            else:
+                self.new_phone = True
+                self.phone = secrets.token_urlsafe(32) + '/' + mobile.NAME
+                self.record = record
+            self.after[self.phone] = body
+        self.changed = [key for key in self.after if self.after[key] != self.before.get(key)]
 
     def verify(self, expected=None):
         for name, body in (self.after if expected is None else expected).items():
@@ -116,11 +172,28 @@ class Publication:
             backup = Path(tempfile.mkdtemp(dir=BACKUPS, prefix='legacy-sub-'))
             for name, data in self.before.items():
                 dest = backup / name
+                dest.parent.mkdir(mode=0o700, exist_ok=True)
                 dest.write_bytes(data)
                 dest.chmod(0o600)
                 require(dest.read_bytes() == data, 'Subscription backup failed')
             for name in self.changed:
                 with defer_interrupt():
+                    if self.new_phone and name == self.phone:
+                        require(self.record.parent.resolve() == self.record.parent, 'Unsafe link record path')
+                        self.record.parent.mkdir(mode=0o700, exist_ok=True)
+                        folder = (ROOT / name).parent
+                        digest = hashlib.sha256(folder.name.encode()).hexdigest()
+                        link = json.dumps({'host': self.address, 'directory': digest}).encode()
+                        create_private(self.record, link)
+                        self.created[self.record] = link
+                        folder.mkdir(mode=0o700)
+                        self.created[folder] = None
+                        if os.name == 'posix':
+                            os.chown(folder, -1, inspect(ROOT / self.source).st_gid)
+                            folder.chmod(0o710)
+                        create_private(ROOT / name, self.after[name], ROOT / self.source)
+                        self.created[ROOT / name] = self.after[name]
+                        continue
                     replace(ROOT / name, self.before[name], self.after[name])
                     self.applied.append(name)
         self.verify()
@@ -128,6 +201,17 @@ class Publication:
 
     def rollback(self):
         errors = 0
+        for path, data in reversed(list(self.created.items())):
+            try:
+                if data is None:
+                    path.rmdir()
+                    del self.created[path]
+                    continue
+                require(not path.is_symlink() and path.read_bytes() == data, 'Concurrent mobile edit')
+                path.unlink()
+                del self.created[path]
+            except Exception:
+                errors += 1
         for name in reversed(self.applied):
             try:
                 replace(ROOT / name, self.after[name], self.before[name])
@@ -239,7 +323,8 @@ def respond(**data):
 def serve(request, listener=None):
     """Fixed command set over one authenticated stdin/stdout connection."""
     with locked(request['apply']):
-        sub = Publication(request['publisher'], request['node'], request['previous'])
+        sub = Publication(request['publisher'], request['node'], request['previous'],
+                          request.get('mobile', False))
         respond(changes=len(sub.changed))
         if not request['apply']:
             return

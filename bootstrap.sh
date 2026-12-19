@@ -5,6 +5,7 @@ umask 077
 if [[ ${1:-} == --help ]]; then
   echo '用法：bash bootstrap.sh [公网IPv4 [节点名称] | 管理子命令]'
   echo '旧版双订阅升级使用 legacy-upgrade [--publisher 发布机IPv4] [--apply]，默认仅预览。'
+  echo '在发布机运行 mobile-link 可查看已经验证的手机 Clash Meta 私密订阅。'
   echo '默认菜单；可使用 VPS_DEPLOY_REF=完整提交SHA 固定项目版本。'
   exit 0
 fi
@@ -21,9 +22,9 @@ revision=$(curl --proto '=https' --tlsv1.2 -fsSL --retry 3 \
 bundle=$(mktemp -d /root/vps-deploy-XXXXXXXX)
 mkdir -m 700 "$bundle/scripts"
 if [[ ${1:-} == legacy-upgrade ]]; then
-  files=(deploy-vps.sh scripts/vps-legacy.py scripts/legacy_{host,profiles,publisher,runtime}.py)
+  files=(deploy-vps.sh scripts/mobile.py scripts/vps-legacy.py scripts/legacy_{host,profiles,publisher,runtime}.py scripts/seoul_{mobile,server,renew}.py)
 else
-  files=(deploy-vps.sh scripts/vps-{nodes,manage,stability,tune,ip-https}.py)
+  files=(deploy-vps.sh scripts/mobile.py scripts/vps-{nodes,manage,stability,tune,ip-https}.py)
 fi
 for file in "${files[@]}"; do
   curl --proto '=https' --tlsv1.2 -fL --retry 3 \

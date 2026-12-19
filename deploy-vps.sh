@@ -49,6 +49,7 @@ run_manager() {
   if [[ -z $bootstrap_dir ]]; then
     bootstrap_dir=$(mktemp -d /root/vps-menu-XXXXXXXX)
     project_file scripts/vps-manage.py "$bootstrap_dir/vps-manage.py"
+    project_file scripts/mobile.py "$bootstrap_dir/mobile.py"
     python3 -c 'import ast,sys; ast.parse(open(sys.argv[1],encoding="utf-8").read())' "$bootstrap_dir/vps-manage.py"
   fi
   python3 "$bootstrap_dir/vps-manage.py" "$@"
@@ -114,6 +115,10 @@ show_subscription() {
   elif [[ -t 1 ]]; then
     echo '私密订阅地址（包含凭据）：'
     cat /root/vps-nodes/subscription.txt
+    if [[ -f /opt/vps-sub/mobile.py ]]; then
+      echo '手机 Clash Meta 私密订阅（请勿分享）'
+      python3 -I -B /opt/vps-sub/mobile.py
+    fi
   else
     echo '私密订阅地址已保存到 /root/vps-nodes/subscription.txt。'
   fi
@@ -195,6 +200,9 @@ menu() {
 }
 if [[ $# -eq 0 || ${1:-} == --menu ]]; then menu; exit 0; fi
 case ${1:-} in
+  mobile-link)
+    [[ -f "$script_dir/scripts/mobile.py" ]] || die '请使用最新 bootstrap.sh mobile-link'
+    exec python3 -I -B "$script_dir/scripts/mobile.py" ;;
   legacy-upgrade)
     shift
     [[ -f "$script_dir/scripts/vps-legacy.py" ]] || die '请使用最新的 bootstrap.sh legacy-upgrade 或完整仓库。'
@@ -291,6 +299,7 @@ fetch_nodes
 # below selects vps-xray independently of the installer default account.
 project_file scripts/vps-nodes.py "$work/vps-nodes.py"
 project_file scripts/vps-manage.py "$work/vps-manage.py"
+project_file scripts/mobile.py "$work/mobile.py"
 project_file scripts/vps-stability.py "$work/vps-stability.py"
 project_file scripts/vps-tune.py "$work/vps-tune.py"
 project_file scripts/vps-ip-https.py "$work/vps-ip-https.py"
@@ -434,6 +443,14 @@ ThreadingHTTPServer.daemon_threads = True
 ThreadingHTTPServer.request_queue_size = 32
 ThreadingHTTPServer((settings.get('listen','127.0.0.1'),8080),Handler).serve_forever()
 SUB_SERVER
+install -m 644 "$work/mobile.py" /opt/vps-sub/mobile.py
+python3 -I -B - <<'ENABLE_MOBILE'
+from pathlib import Path
+import runpy
+server = Path('/opt/vps-sub/server.py')
+mobile = runpy.run_path('/opt/vps-sub/mobile.py')
+server.write_text(mobile['patch_backend'](server.read_text()))
+ENABLE_MOBILE
 chmod 644 /opt/vps-sub/server.py
 # Explicit users and low-port capabilities, with group-readable secret files.
 for pair in xray:vps-xray hysteria-server:vps-hy; do

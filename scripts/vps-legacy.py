@@ -26,7 +26,7 @@ XRAY = Path('/usr/local/etc/xray/config.json')
 HY = Path('/etc/hysteria/config.yaml')
 BACKUPS = Path('/root/vps-backups')
 CONFIGS = (XRAY, HY)
-HELPERS = ('legacy_profiles.py', 'legacy_publisher.py')
+HELPERS = ('legacy_profiles.py', 'legacy_publisher.py', 'mobile.py')
 
 
 class Stop(Exception):
@@ -125,7 +125,7 @@ if os.geteuid() != 0:
 os.umask(0o077)
 sources = json.loads(input())
 with tempfile.TemporaryDirectory(dir='/root', prefix='vps-publisher-') as d:
-    for name in ('legacy_profiles.py', 'legacy_publisher.py'):
+    for name in ('legacy_profiles.py', 'legacy_publisher.py', 'mobile.py'):
         (pathlib.Path(d) / name).write_text(sources[name], encoding='utf8')
     sys.path.insert(0, d)
     import legacy_publisher
@@ -140,7 +140,7 @@ class Publisher:
         self.committed = False
         self.remote = args.publisher and args.publisher != node['ip']
         self.request = {'publisher': args.publisher or node['ip'], 'node': node,
-                        'apply': args.apply, 'previous': args.previous_ip}
+                        'apply': args.apply, 'previous': args.previous_ip, 'mobile': True}
         if self.remote:
             self.cmd = ['ssh', '-T', '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no',
                         '-o', 'ForwardAgent=no', '-o', 'ClearAllForwardings=yes',
@@ -259,8 +259,14 @@ def execute(pub, node, directory):
 
 
 def upgrade(args):
-    versions = legacy_runtime.inspect()
     ip = address(args.ip)
+    if not args.publisher and Path('/etc/seoul-sub/settings.json').is_file():
+        require(not args.previous_ip and not Path('/etc/hysteria/sub').exists(),
+                'Ambiguous publisher or address migration. Review seoul-sub manually')
+        import seoul_mobile
+        seoul_mobile.install(ip, args.apply)
+        return
+    versions = legacy_runtime.inspect()
     if not args.publisher or args.publisher == ip:
         require(Path('/etc/hysteria/sub').is_dir(),
                 'Separate publisher? Specify --publisher with its trusted public IPv4')

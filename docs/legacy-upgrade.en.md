@@ -1,5 +1,9 @@
 # Upgrade legacy Hysteria subscriptions
 
+This workflow adds a static mobile Clash Meta profile. The two-file checks below describe the original subscriptions. Keep the generated directory and its private inventory at `/root/vps-backups/legacy-mobile/mobile.json` for future syncs. Disable anonymous directory listing. Retrieve the link on the publisher with the latest `bash /root/bootstrap-vps.sh mobile-link`. Older scripts may reject the extra directory.
+
+Standalone `seoul-sub` hosts run the [mobile migration](../README.en.md#mobile-clash-meta-profiles) only, skipping the binary upgrades below.
+
 [简体中文](legacy-upgrade.zh-CN.md) · [Back to the README](../README.en.md)
 
 **Each run upgrades only the node where you start the command.** Use this procedure for legacy installations where Hysteria serves two HTTPS subscriptions directly on `8443/TCP`. For Caddy and `vps-sub` installations, see the [maintenance guide](maintenance.en.md).

@@ -14,6 +14,26 @@ Fresh profiles select `Auto / local` first in `PROXY`. Mihomo prefers HY2 and fa
 
 Mihomo subscriptions set `reality-opts.support-x25519mlkem768: true` for VLESS REALITY to address `REALITY authentication failed` on affected clients. Imports, rebuilds and migrations preserve an explicit `false`. Refresh the profile and test each node separately. DNS and monitoring via `vps-stability` remain [opt-in](docs/stability.md#english).
 
+## Mobile Clash Meta profiles
+
+New HTTPS installations provide the original subscription and a separate `clash-meta.yaml`. Retrieve the verified address in a **private root terminal on the publisher**. Choose Profiles → + → Import from URL on the phone. Keep the output private.
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSL --retry 3 https://raw.githubusercontent.com/unit-circle/vps-deploy/main/bootstrap.sh -o /root/bootstrap-vps.sh && bash /root/bootstrap-vps.sh mobile-link
+```
+
+If the link is missing, download the latest bootstrap on the node and choose one migration below. Omit `--apply` for a preview. Run `bash /root/bootstrap-vps.sh mobile-link` again on the publisher afterwards.
+
+| Installation | Run on the node | Changes |
+|---|---|---|
+| Managed `vps-sub` | `bash /root/bootstrap-vps.sh update --apply` | Migrate the configuration and add the dynamic mobile endpoint. Component upgrades also add it. |
+| Hysteria serving YAML and Base64 | `bash /root/bootstrap-vps.sh legacy-upgrade --apply` | Upgrade binaries and sync the mobile profile. For separate hosts add `--publisher PUBLISHER_IPV4`. See [legacy upgrades](docs/legacy-upgrade.en.md). |
+| Standalone `seoul-sub` | `bash /root/bootstrap-vps.sh legacy-upgrade --apply` | Automatically detect and add or verify mobile HTTPS only. Keep port 8080 and both proxy versions unchanged. |
+
+The mobile profile keeps nodes, groups, rules and proxy chains and disables LAN sharing. Dynamic profiles follow the source. Static Hysteria profiles sync during upgrades. Reruns reuse the link. Standalone hosts need system Python 3.10+, PyYAML, systemd, OpenSSL and curl. Initial setup downloads and verifies acme.sh, validates the IP on TCP 80 and serves HTTPS on TCP 8443 with twice-daily renewal checks. Existing digest-only URLs remain valid alongside a retrievable alias.
+
+Loopback-only `vps-sub` deployments need HTTPS before a public mobile link can be displayed. Test each protocol after importing.
+
 ## Quick start
 
 Log in to a fresh VPS as root. Allow your SSH port, `443/TCP`, `443/UDP`, `80/TCP` and `8443/TCP` in both firewalls. Install missing prerequisites if needed.

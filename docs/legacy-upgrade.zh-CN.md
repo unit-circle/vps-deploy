@@ -1,5 +1,9 @@
 # 旧版 Hysteria 双订阅升级
 
+新版会自动增加手机 Clash Meta 静态订阅。下文的双文件检查针对原来两份订阅。保留生成的手机目录及 `/root/vps-backups/legacy-mobile/mobile.json` 私有记录，供下次同步使用。确认发布端禁止匿名列目录。升级后在发布机用新版 `bash /root/bootstrap-vps.sh mobile-link` 取回地址。旧版脚本可能无法识别新增目录。
+
+独立 `seoul-sub` 会进入[手机订阅迁移](../README.md#手机-clash-meta-订阅)，不执行下文的程序升级。
+
 [English](legacy-upgrade.en.md) · [返回首页](../README.md)
 
 **每次只升级运行命令的节点。** 适用于 Hysteria 在 `8443/TCP` 直接提供两份 HTTPS 订阅的旧部署。若使用 Caddy 和 `vps-sub`，请看[维护指南](maintenance.zh-CN.md)。

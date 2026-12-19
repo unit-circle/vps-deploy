@@ -104,6 +104,8 @@ class PublicationTests(unittest.TestCase):
 
     def read(self, address, name):
         self.assertEqual(address, IP)
+        if not name:
+            return b''
         return (self.root / name).read_bytes()
 
     def files(self):
@@ -238,8 +240,9 @@ class PublicationTests(unittest.TestCase):
         original = {'profile': sample[fixture.YAML], 'uris': base64.b64encode(raw)}
         for name, data in original.items():
             (self.root / name).write_bytes(data)
-        request = dict(apply=True, publisher=IP, node=node, previous=old)
-        for changes in (2, 0):
+        request = dict(apply=True, publisher=IP, node=node, previous=old, mobile=True)
+        folder = None
+        for changes in (3, 0):
             out = io.StringIO()
             with patch.object(pub, 'profiles', fixture.profiles), redirect_stdout(out), \
                  patch.object(sys, 'stdin', io.StringIO('publish\nvless\nhysteria2\ncommit\n')):
@@ -255,9 +258,40 @@ class PublicationTests(unittest.TestCase):
             expected_uris = relay + base64.b64decode(fixture.inputs(
                 v=fixture.V.replace(fixture.OLD_UUID, node['uuid']))[fixture.URI])
             self.assertEqual(base64.b64decode(after['uris']), expected_uris)
-            self.assertEqual({p.name for p in self.root.iterdir()}, {'profile', 'uris', 'empty'})
-        backup, = list(pub.BACKUPS.iterdir())
+            directory, = [p for p in self.root.iterdir() if p.is_dir()]
+            if folder is not None:
+                self.assertEqual(folder, directory)
+            folder = directory
+            self.assertNotIn(folder.name, out.getvalue())
+            phone = folder / 'clash-meta.yaml'
+            self.assertTrue(phone.is_file())
+            self.assertEqual(fixture.yaml.safe_load(phone.read_bytes()),
+                             dict(fixture.yaml.safe_load(expected), **{'allow-lan':False}))
+            self.assertEqual({p.name for p in self.root.iterdir()}, {'profile', 'uris', 'empty', folder.name})
+        backup, = list(pub.BACKUPS.glob('legacy-sub-*'))
         self.assertEqual({p.name: p.read_bytes() for p in backup.iterdir()}, original)
+
+    def test_first_mobile_publish_is_compensated_on_failed_probe(self):
+        with patch.object(sys, 'path', [str(Path(__file__).parent), *sys.path]):
+            import test_legacy_profiles as fixture
+        sample = fixture.inputs()
+        (self.root/'profile').write_bytes(sample[fixture.YAML])
+        (self.root/'uris').write_bytes(sample[fixture.URI])
+        before = self.files()
+        self.probe.side_effect = RuntimeError('failed probe')
+        request = dict(apply=True, publisher=IP, node=fixture.NODE, previous=None, mobile=True)
+        with patch.object(pub, 'profiles', fixture.profiles), redirect_stdout(io.StringIO()), \
+             patch.object(sys, 'stdin', io.StringIO('publish\nvless\n')), self.assertRaises(RuntimeError):
+            pub.serve(request)
+        self.assertEqual(self.files(), before)
+        self.assertEqual({p.name for p in self.root.iterdir()}, {'profile','uris','empty'})
+        self.assertFalse((pub.BACKUPS/'legacy-mobile/mobile.json').exists())
+
+    def test_refuse_public_directory_listing(self):
+        self.download.side_effect = lambda address, name: self.read(address,name) if name else b'href="profile"'
+        with self.assertRaisesRegex(pub.PublisherError, 'directory listing'):
+            pub.Publication(IP, {}, None, True)
+        self.assertFalse(pub.BACKUPS.exists())
 
 
 class NativeProbeTests(unittest.TestCase):

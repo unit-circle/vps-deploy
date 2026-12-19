@@ -14,6 +14,26 @@ Mihomo 订阅为 VLESS REALITY 补齐 `reality-opts.support-x25519mlkem768: true
 
 > 验证范围包括配置生成、订阅服务、重试和回滚。自动测试不在公网申请证书，也不替代新机安装和客户端验收。本项目由社区维护。
 
+## 手机 Clash Meta 订阅
+
+新部署启用 HTTPS 后，原订阅和独立的 `clash-meta.yaml` 同时可用。在**发布机**的私密 root 终端执行下面的命令取回手机链接。脚本先验证 HTTPS，再显示地址。手机端选择「配置 → ＋ → 从 URL 导入」。请勿分享终端里的完整链接。
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSL --retry 3 https://raw.githubusercontent.com/unit-circle/vps-deploy/main/bootstrap.sh -o /root/bootstrap-vps.sh && bash /root/bootstrap-vps.sh mobile-link
+```
+
+已有部署若尚未提供手机链接，请在节点机上下载新版入口，按下表选择一行。去掉 `--apply` 可以预览，执行后在发布机重新运行 `bash /root/bootstrap-vps.sh mobile-link`。
+
+| 部署方式 | 节点机命令 | 更新范围 |
+|---|---|---|
+| 项目管理的 `vps-sub` | `bash /root/bootstrap-vps.sh update --apply` | 迁移配置并增加动态手机订阅，`upgrade` 也会补齐 |
+| Hysteria 发布 YAML 和 Base64 | `bash /root/bootstrap-vps.sh legacy-upgrade --apply` | 升级程序并同步手机订阅。分机时加 `--publisher PUBLISHER_IPV4`，详见[旧版升级说明](docs/legacy-upgrade.zh-CN.md) |
+| 独立 `seoul-sub` | `bash /root/bootstrap-vps.sh legacy-upgrade --apply` | 自动识别，只增加或核查手机 HTTPS 服务，保留原 `8080` 和两个节点的程序版本 |
+
+手机配置保留节点、分组、规则和代理链，关闭局域网共享。动态订阅跟随原配置，Hysteria 静态订阅在每次升级时同步。重复执行沿用手机地址。独立 `seoul-sub` 需要系统 Python 3.10+、PyYAML、systemd、OpenSSL 和 curl。首次安装下载并校验 acme.sh，使用 `80/TCP` 验证公网 IPv4，`8443/TCP` 提供 HTTPS，每天检查两次续期。仅有旧链接摘要时会保留旧入口并增加可取回的地址。
+
+仅回环监听的 `vps-sub` 需先启用 HTTPS，才会显示公网手机地址。导入后请分别手选 VLESS 和 HY2 实测。
+
 ## 快速开始
 
 以 root 登录全新 VPS。先在云防火墙和主机防火墙放行实际 SSH 端口、`443/TCP`、`443/UDP`、`80/TCP` 和 `8443/TCP`。缺少基础工具时先执行

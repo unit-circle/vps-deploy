@@ -146,6 +146,28 @@ class FilesystemTests(unittest.TestCase):
         self.assertIn('fixture-password',copied.decode())
         self.assertFalse(manifest['network_file_present'])
 
+    def test_mobile_migration_and_failure_restore_only_the_original_backend(self):
+        script = (Path(__file__).parents[1]/'deploy-vps.sh').read_text(encoding='utf-8')
+        source = script.split("<<'SUB_SERVER'\n")[1].split('\nSUB_SERVER')[0].encode()
+        backend = manage.path(manage.BACKEND)
+        backend.parent.mkdir(parents=True)
+        backend.write_bytes(source)
+        original = manage.path(manage.SETTINGS).read_bytes()
+        changes = {}
+        manage.mobile_changes(changes)
+        self.assertEqual(set(changes), {manage.BACKEND, manage.MOBILE})
+        self.assertEqual(backend.read_bytes(), source)
+        with self.assertRaisesRegex(ValueError, 'unavailable'):
+            manage.transactional(changes, Mock(side_effect=ValueError('unavailable')),
+                                 {manage.MOBILE:0o644})
+        self.assertFalse(manage.path(manage.MOBILE).exists())
+        self.assertEqual(backend.read_bytes(), source)
+        manage.transactional(changes, lambda: None, {manage.MOBILE:0o644})
+        self.assertEqual(manage.path(manage.SETTINGS).read_bytes(), original)
+        second = {}
+        manage.mobile_changes(second)
+        self.assertEqual(second, {})
+
     @unittest.skipUnless(os.name=='posix','POSIX permission coverage requires Linux')
     def test_backup_and_atomic_permissions(self):
         destination=manage.backup()

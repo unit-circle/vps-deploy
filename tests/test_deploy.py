@@ -3,6 +3,7 @@ import ast
 import hashlib
 import json
 import os
+import runpy
 from pathlib import Path
 import socket
 import shutil
@@ -13,6 +14,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+import yaml
 
 SCRIPT = (Path(__file__).parents[1] / 'deploy-vps.sh').read_text(encoding='utf-8')
 GIT_ROOT = Path(shutil.which('git') or '/usr/bin/git').parent.parent
@@ -178,7 +180,11 @@ finish_install
             settings=json.loads(settings_path.read_text(encoding='utf-8'))
             self.assertEqual(settings['listen'], '127.0.0.1')
             self.assertFalse((root/'root/vps-nodes/subscription.txt').exists())
-            code=remap(block('SUB_SERVER')).replace(",8080),Handler)",f",{port}),Handler)")
+            module = Path(__file__).parents[1]/'scripts/mobile.py'
+            mobile = runpy.run_path(str(module))
+            code = mobile['patch_backend'](block('SUB_SERVER'))
+            self.assertEqual(mobile['patch_backend'](code), code)
+            code=remap(code).replace('/opt/vps-sub/mobile.py',module.as_posix()).replace(",8080),Handler)",f",{port}),Handler)")
             proc=subprocess.Popen([sys.executable,'-c',code],stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=CHILD_ENV)
             opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
             try:
@@ -191,6 +197,21 @@ finish_install
                         break
                     except OSError:time.sleep(.05)
                 else:self.fail('Subscription server failed to start')
+                route = mobile['mobile_path'](token)
+                phone = f'http://127.0.0.1:{port}' + route
+                with opener.open(phone) as response:
+                    self.assertEqual(response.headers.get_content_type(),'text/yaml')
+                    self.assertEqual(yaml.safe_load(response.read()),config)
+                with opener.open(urllib.request.Request(phone,method='HEAD')) as response:
+                    self.assertEqual(response.status,200)
+                    self.assertEqual(response.read(),b'')
+                with self.assertRaises(urllib.error.HTTPError) as wrong:
+                    opener.open(url.replace('clash.yaml','clash-meta.yaml'))
+                self.assertEqual(wrong.exception.code,404)
+                config['rules'].insert(0,'DOMAIN,example.org,DIRECT')
+                (root/'etc/vps-sub/clash.yaml').write_bytes(json.dumps(config).encode())
+                with opener.open(phone) as response:
+                    self.assertEqual(yaml.safe_load(response.read()),config)
                 with opener.open(urllib.request.Request(url,method='HEAD')) as response:
                     self.assertEqual(response.read(),b'')
                 with opener.open(urllib.request.Request(url, headers={
@@ -212,6 +233,7 @@ finish_install
                 self.assertIn(b'subscription GET 200 source=198.51.100.4', stdout)
                 self.assertNotIn(b'192.0.2.10', stdout)
                 self.assertNotIn(token.encode(), stdout)
+                self.assertNotIn(route.encode(), stdout)
 
 
 if __name__=='__main__':unittest.main()

@@ -59,7 +59,8 @@ bash bootstrap.sh legacy-upgrade --help
             self.assertIn('--publisher', p.stdout)
             staged, = list(tmp.glob('bundle-*/scripts'))
             self.assertEqual({p.name for p in staged.iterdir()}, {
-                'vps-legacy.py', 'legacy_host.py', 'legacy_runtime.py', *up.HELPERS})
+                'vps-legacy.py', 'legacy_host.py', 'legacy_runtime.py', *up.HELPERS,
+                'seoul_server.py', 'seoul_mobile.py', 'seoul_renew.py'})
 
     def test_only_public_ips_and_valid_ports(self):
         for opts in (['--publisher', '-oProxyCommand=abc'], ['--publisher', '127.0.0.1'],
@@ -105,7 +106,7 @@ bash bootstrap.sh legacy-upgrade --help
 
     def test_isolated_helper_protocol_and_auto_cleanup(self):
         code = up.LAUNCH.replace("dir='/root'", 'dir=None').replace('os.geteuid()', '0')
-        sources = {'legacy_profiles.py': 'VALUE = 42',
+        sources = {'legacy_profiles.py': 'VALUE = 42', 'mobile.py': '',
                    'legacy_publisher.py': 'import json, os, legacy_profiles\n'
                    'def main():\n    print(json.dumps([os.path.dirname(__file__),'
                    'legacy_profiles.VALUE, json.loads(input())["apply"]]))\n    return 0\n'}

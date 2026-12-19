@@ -12,6 +12,7 @@ import os
 from pathlib import Path, PurePosixPath
 import platform
 import re
+import runpy
 import secrets
 import shutil
 import socket
@@ -248,6 +249,39 @@ def xray_test():
     command([path('/usr/local/bin/xray'), 'run', '-test', '-config', path(XRAY)])
 
 
+MOBILE = '/opt/vps-sub/mobile.py'
+BACKEND = '/opt/vps-sub/server.py'
+
+
+def mobile_changes(changes):
+    source = changes.get(BACKEND)
+    if source is None and not path(BACKEND).is_file():
+        return
+    text = source.decode() if source else regular(BACKEND).read_text()
+    if 'class Handler(' not in text:
+        print('Custom subscription handler. Mobile migration skipped.')
+        return
+    module = Path(__file__).with_name('mobile.py') if Path(__file__).suffix == '.py' else regular(MOBILE)
+    if not module.is_file():
+        module = regular(MOBILE)
+    api = runpy.run_path(str(module))
+    updated = api['patch_backend'](text)
+    if updated != text:
+        changes[BACKEND] = updated.encode()
+    if not regular(MOBILE).is_file() or path(MOBILE).read_bytes() != module.read_bytes():
+        changes[MOBILE] = module.read_bytes()
+
+
+def verify_mobile(domain=None):
+    if path(MOBILE).is_file() and '# vps-deploy mobile v1' in regular(BACKEND).read_text():
+        api = runpy.run_path(str(regular(MOBILE)))
+        try:
+            api['verify'](dict(load(SETTINGS), https_domain=domain),
+                          load('/etc/vps-sub/clash.yaml'), bool(domain))
+        except Exception:
+            raise ValueError('Mobile subscription check failed. URL withheld.') from None
+
+
 def subscription_test():
     token = load(SETTINGS)['token']
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -257,6 +291,7 @@ def subscription_test():
                 raise ValueError('Subscription content differs')
     except Exception:
         raise ValueError('Local subscription verification failed; secret URL withheld') from None
+    verify_mobile()
 
 
 def https_test(domain):
@@ -269,6 +304,7 @@ def https_test(domain):
         response = connection.getresponse()
         if response.status != 200 or response.read() != path('/root/vps-nodes/clash.yaml').read_bytes():
             raise ValueError('HTTPS subscription content differs')
+        verify_mobile(domain)
     finally:
         connection.close()
 
@@ -366,6 +402,7 @@ def update(apply=False):
     if source.count(old_bind) == 1:
         changes[backend] = source.replace(old_bind, new_bind).encode()
     changes.update(reality_updates())
+    mobile_changes(changes)
     print('Migration: IPv4 outbounds, REALITY client compatibility and loopback binding support.')
     if not changes:
         print('Already configured; no changes.')
@@ -382,13 +419,15 @@ def update(apply=False):
             restart.append('xray')
         if HY2 in changes:
             restart.append('hysteria-server')
-        if backend in changes:
+        if backend in changes or MOBILE in changes:
             restart.append('vps-sub')
         if restart:
             command(['systemctl', 'restart', *restart])
             wait_services(SERVICES[:3])
         subscription_test()
-    transactional(changes, finish)
+        if load(SETTINGS).get('https_domain'):
+            https_test(load(SETTINGS)['https_domain'])
+    transactional(changes, finish, {MOBILE:0o644})
 
 
 def network_plan(current, available, bbr=False):
@@ -532,6 +571,7 @@ def https(domain, email, apply=False):
     # Existing subscription servers must support the bind setting before exposure is closed.
     if "settings.get('listen'" not in path('/opt/vps-sub/server.py').read_text():
         raise ValueError('Legacy subscription backend: install the reviewed current server.py before HTTPS migration')
+    mobile_changes(changes)
     def finish():
         command([path('/usr/local/bin/caddy'), 'validate', '--config', path('/etc/vps-sub-https/Caddyfile'), '--adapter', 'caddyfile'])
         command(['systemctl', 'daemon-reload'])
@@ -552,7 +592,7 @@ def https(domain, email, apply=False):
         if not verified:
             raise ValueError('Trusted HTTPS verification failed; check A record and external TCP 80/8443')
         command(['systemctl', 'enable', 'vps-sub-https'])
-    transactional(changes, finish, {'/etc/vps-sub-https/Caddyfile':0o644,
+    transactional(changes, finish, {MOBILE:0o644, '/etc/vps-sub-https/Caddyfile':0o644,
                                   '/etc/systemd/system/vps-sub-https.service':0o644})
     # The operator chose a domain after an unsuccessful first IP certificate order.
     regular('/root/vps-nodes/.ip-https-pending').unlink(missing_ok=True)
@@ -637,16 +677,22 @@ def upgrade(component, version, apply=False, checksum=None):
         if was_active:
             command(['systemctl', 'restart', service])
             wait_services((service,))
+        if BACKEND in changes or MOBILE in changes:
+            command(['systemctl', 'restart', 'vps-sub'])
+            wait_services(('vps-sub',))
         if active('vps-sub'):
             subscription_test()
+            if load(SETTINGS).get('https_domain'):
+                https_test(load(SETTINGS)['https_domain'])
     changes = {target:binary}
+    mobile_changes(changes)
     record = '/root/vps-nodes/deployment.json'
     if path(record).is_file():
         metadata = load(record)
         metadata.setdefault('installed_versions', {})[component] = version
         metadata['last_verified_asset_sha256'] = expected.lower()
         changes[record] = encode(metadata)
-    transactional(changes, finish, {target:0o755})
+    transactional(changes, finish, {target:0o755, MOBILE:0o644})
     print('Requested binary installed; credentials and configurations preserved.')
 
 
